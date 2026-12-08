@@ -193,3 +193,22 @@ test("inflación y tasas de plazo fijo de ArgentinaDatos", async () => {
   assert.deepEqual(bankRates([{ entidad: " Banco A ", tnaClientes: 0.265, tnaNoClientes: null }, { entidad: "Banco B", tnaClientes: null, tnaNoClientes: 0.31 }, { entidad: "Banco C", tnaClientes: 28.5 }, { entidad: "Sin tasa" }, null]),
     [{ b: "Banco B", tna: 31 }, { b: "Banco C", tna: 28.5 }, { b: "Banco A", tna: 26.5 }]);
 });
+
+test("dividendos: lo que pasó la fecha ex pero todavía no se pagó va aparte", () => {
+  const info = {
+    hist: () => [["2026-09-01", 1.86], ["2026-12-01", 1.93]],
+    ratio: () => 24, payCcy: () => "USD",
+    pendingPay: (_t, ex) => (ex === "2026-12-01" ? "2026-12-15" : undefined),
+  };
+  const env = { mepOn: () => 1500, mepToday: 1600, audusd: 0.65 };
+  const lots = [
+    { id: "a", ticker: "MCD", qty: 260, price: 19200, date: "2026-11-12", ccy: "ARS" },
+    { id: "b", ticker: "MCD", qty: 240, price: 15000, date: "2026-08-01", ccy: "ARS" },
+  ];
+  const r = receivedDividends(applySales(lots, []).pieces, info, env);
+  near(r.total, (240 * 1.86) / 24);            // solo el de septiembre, del lote viejo
+  near(r.pending, (500 * 1.93) / 24);          // el de diciembre, de los dos lotes
+  assert.equal(r.pendingItems.length, 1);
+  assert.deepEqual({ ...r.pendingItems[0], usd: 0 }, { ticker: "MCD", ex: "2026-12-01", pay: "2026-12-15", usd: 0 });
+  assert.equal(r.byYear["2026"], r.total);
+});

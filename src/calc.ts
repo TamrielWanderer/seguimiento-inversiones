@@ -109,6 +109,11 @@ export type DivInfo = {
   ratio: (ticker: string) => number | null;
   /** Moneda en la que paga el título. */
   payCcy: (ticker: string) => "USD" | "AUD";
+  /**
+   * Para un dividendo con fecha ex ya pasada: undefined si ya se pagó, la fecha de pago si todavía
+   * no llegó, o null si falta pagarse y no se conoce la fecha. Si no se pasa, todos cuentan como pagados.
+   */
+  pendingPay?: (ticker: string, ex: string) => string | null | undefined;
 };
 
 /** Dividendo en USD por unidad tenida (acción, CEDEAR o acción local). null si falta el ratio. */
@@ -121,14 +126,21 @@ export function divFactor(x: { ticker: string; ccy: Ccy; ced?: boolean }, info: 
   return toUsd;
 }
 
-export type Received = { total: number; byTicker: Record<string, number>; byYear: Record<string, number>; undated: number };
+export type PendingDividend = { ticker: string; ex: string; pay: string | null; usd: number };
+export type Received = {
+  /** Lo ya pagado. */
+  total: number; byTicker: Record<string, number>; byYear: Record<string, number>; undated: number;
+  /** Lo que ya te corresponde (la fecha ex pasó) pero todavía no se pagó. */
+  pending: number; pendingItems: PendingDividend[];
+};
 
 /**
  * Dividendos que habría cobrado cada tramo según sus fechas: los que tienen fecha ex posterior
  * a la compra y, si se vendió, no posterior a la venta. Bruto, en USD. Las compras sin fecha no cuentan.
+ * Los que ya corresponden pero todavía no se pagaron van aparte, en `pending`.
  */
 export function receivedDividends(pieces: Piece[], info: DivInfo, env: Env): Received {
-  const out: Received = { total: 0, byTicker: {}, byYear: {}, undated: 0 };
+  const out: Received = { total: 0, byTicker: {}, byYear: {}, undated: 0, pending: 0, pendingItems: [] };
   for (const p of pieces) {
     if (!p.lot.date) {
       if (!p.sale) out.undated += 1;
@@ -140,6 +152,14 @@ export function receivedDividends(pieces: Piece[], info: DivInfo, env: Env): Rec
       if (ex <= p.lot.date) continue;
       if (p.sale && p.sale.date && ex > p.sale.date) continue;
       const usd = p.qty * amt * f;
+      const pay = info.pendingPay?.(p.lot.ticker, ex);
+      if (pay !== undefined) {
+        out.pending += usd;
+        const item = out.pendingItems.find((x) => x.ticker === p.lot.ticker && x.ex === ex);
+        if (item) item.usd += usd;
+        else out.pendingItems.push({ ticker: p.lot.ticker, ex, pay, usd });
+        continue;
+      }
       out.total += usd;
       out.byTicker[p.lot.ticker] = (out.byTicker[p.lot.ticker] ?? 0) + usd;
       out.byYear[ex.slice(0, 4)] = (out.byYear[ex.slice(0, 4)] ?? 0) + usd;

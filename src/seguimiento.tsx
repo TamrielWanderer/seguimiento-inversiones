@@ -1100,6 +1100,22 @@ function extOf(sym: string): NonNullable<Quote["ext"]> | null {
 }
 const extLabel = (s: "pre" | "post") => (s === "pre" ? tr("Antes de abrir") : tr("Después del cierre"));
 
+/**
+ * Un dividendo con fecha ex ya pasada, ¿se pagó? Solo el último de cada título puede estar pendiente.
+ * Devuelve undefined si ya se pagó, la fecha de pago si falta, o null si falta y no se sabe cuándo.
+ */
+function pendingPay(sym: string, ex: string): string | null | undefined {
+  const d = DIV[sym];
+  if (!d || ex !== d.lastEx) return undefined;
+  const today = todayIsoBA();
+  // «nextPay» es de este dividendo salvo que ya haya otra fecha ex anunciada más adelante.
+  const pay = d.nextPay && d.nextPay >= ex && !(d.nextEx && d.nextEx > ex) ? d.nextPay
+    : d.lastPay && d.lastPay >= ex ? d.lastPay : null;
+  if (pay) return pay > today ? pay : undefined;
+  // Sin fecha de pago conocida: lo habitual es que se pague dentro del mes siguiente a la fecha ex.
+  return ex > addDaysIso(today, -30) ? null : undefined;
+}
+
 function quoteRow(sym: string, held: boolean, withExt = false): TableCell[] {
   const q = CATALOG[sym];
   const session = quoteCcyOf(sym) === "AUD" ? D.sessions.asx : D.sessions.ny;
@@ -2806,7 +2822,7 @@ export default function InversionesPage() {
   // ── Cálculo de la cartera ──────────────────────────────────────────────────
   const computed = useMemo(() => {
     const env: Env = { mepOn, mepToday: MEP_VENTA, audusd: AUDUSD };
-    const divInfo: DivInfo = { hist: (t) => DIV[t]?.hist ?? [], ratio: (t) => BA[t]?.ratio ?? null, payCcy: (t) => quoteCcyOf(t) };
+    const divInfo: DivInfo = { hist: (t) => DIV[t]?.hist ?? [], ratio: (t) => BA[t]?.ratio ?? null, payCcy: (t) => quoteCcyOf(t), pendingPay };
     const sr = applySales(lots, sales);
     // Cada compra convierte su costo con el dólar MEP de su fecha; el valor de hoy, con el MEP de hoy.
     const rows = sr.open.map((lot) => {
@@ -3201,7 +3217,7 @@ export default function InversionesPage() {
               <div><dt>{tr("Resultado en dólares")}</dt><dd className={sgn(computed.pnlUsd)}>{MONEY(computed.pnlUsd)}<small>{PCT(computed.pct)}</small></dd></div>
               <div><dt>{tr("Resultado en pesos")}</dt><dd className={sgn(computed.pnlArs)}>{PESOS(computed.pnlArs, 0)}<small>{PCT(computed.pctArs)}</small></dd></div>
               {sales.length ? <div><dt>{tr("Ya vendido")}</dt><dd className={sgn(computed.realizedUsd)}>{MONEY(computed.realizedUsd)}<small>{tr("resultado de ")}{sales.length === 1 ? tr("1 venta") : tr("{0} ventas", sales.length)}</small></dd></div> : null}
-              <div><dt>{tr("Dividendos cobrados")}</dt><dd>{MONEY(computed.received.total)}<small>{tr("estimado")}</small></dd></div>
+              <div><dt>{tr("Dividendos cobrados")}</dt><dd>{MONEY(computed.received.total)}<small>{computed.received.pending > 0 ? tr("estimado · {0} por cobrar", MONEY(computed.received.pending)) : tr("estimado")}</small></dd></div>
             </dl>
           </div>
         ) : (
@@ -3449,6 +3465,16 @@ export default function InversionesPage() {
             { value: MONEY(computed.ttmInc), label: tr("Cobrarías en un año"), detail: tr("Con lo que tenés hoy") },
             { value: computed.costUsd ? YLD((computed.ttmInc / computed.costUsd) * 100) : "—", label: tr("Rendimiento sobre tu costo"), detail: computed.valueUsd ? tr("{0} sobre el valor de hoy", YLD((computed.ttmInc / computed.valueUsd) * 100)) : "" },
           ]} />
+        ) : null}
+        {hasPort && computed.received.pendingItems.length ? (
+          <Callout tone="info" lead={tr("Por cobrar: {0}", MONEY(computed.received.pending))}>
+            {computed.received.pendingItems.map((x) => (
+              <div key={x.ticker + x.ex}>
+                <b>{x.ticker}</b>{": "}{MONEY(x.usd)}{" · "}{tr("fecha ex {0}", fmtIso(x.ex, false))}{" · "}{x.pay ? tr("se paga el {0}", fmtIso(x.pay, false)) : tr("fecha de pago sin confirmar")}
+              </div>
+            ))}
+            <div className="inv-hint">{tr("Ya te corresponden porque tenías el título antes de la fecha ex, pero todavía no se pagaron. En CEDEARs y acciones locales el dinero suele acreditarse unos días después del pago en el exterior, con los descuentos del custodio.")}</div>
+          </Callout>
         ) : null}
         {followed.length === 0 ? (
           <div className="inv-empty"><strong>{tr("Tu lista está vacía")}</strong>{tr("Agregá títulos en Seguimiento para ver sus dividendos.")}</div>
