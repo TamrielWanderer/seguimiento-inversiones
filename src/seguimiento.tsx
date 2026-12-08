@@ -3495,6 +3495,20 @@ export default function InversionesPage() {
             <div className="inv-hint">{tr("Ya te corresponden porque tenías el título antes de la fecha ex, pero todavía no se pagaron. En CEDEARs y acciones locales el dinero suele acreditarse unos días después del pago en el exterior, con los descuentos del custodio.")}</div>
           </Callout>
         ) : null}
+        {hasPort ? (
+          <Section heading={tr("Dividendos cobrados")} caption={tr("Cada pago que te correspondió desde tus fechas de compra y que ya se pagó. Estimado, en dólares y antes de impuestos.")}>
+            {computed.received.paidItems.length === 0 ? (
+              <p className="inv-hint">{tr("Todavía no cobraste dividendos: ninguno de tus títulos pagó después de tus fechas de compra.")}</p>
+            ) : (
+              <Table
+                columns={[tr("Fecha ex"), tr("Título"), tr("Por acción"), tr("Cobrado")]}
+                align={["start", "start", "end", "end"]}
+                rows={computed.received.paidItems.map((x) => [fmtIso(x.ex), x.ticker, quotePx(x.ticker, x.perShare), MONEY(x.usd)])}
+                footer={[tr("Total"), "", "", MONEY(computed.received.total)]}
+              />
+            )}
+          </Section>
+        ) : null}
         {followed.length === 0 ? (
           <div className="inv-empty"><strong>{tr("Tu lista está vacía")}</strong>{tr("Agregá títulos en Seguimiento para ver sus dividendos.")}</div>
         ) : (

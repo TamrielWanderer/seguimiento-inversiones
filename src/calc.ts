@@ -127,11 +127,15 @@ export function divFactor(x: { ticker: string; ccy: Ccy; ced?: boolean }, info: 
 }
 
 export type PendingDividend = { ticker: string; ex: string; pay: string | null; usd: number };
+/** Un pago ya cobrado: por acción de Nueva York (o de ASX) y en total para tu tenencia, en USD. */
+export type PaidDividend = { ticker: string; ex: string; perShare: number; usd: number };
 export type Received = {
   /** Lo ya pagado. */
   total: number; byTicker: Record<string, number>; byYear: Record<string, number>; undated: number;
   /** Lo que ya te corresponde (la fecha ex pasó) pero todavía no se pagó. */
   pending: number; pendingItems: PendingDividend[];
+  /** El detalle de lo ya pagado, del más nuevo al más viejo. */
+  paidItems: PaidDividend[];
 };
 
 /**
@@ -140,7 +144,7 @@ export type Received = {
  * Los que ya corresponden pero todavía no se pagaron van aparte, en `pending`.
  */
 export function receivedDividends(pieces: Piece[], info: DivInfo, env: Env): Received {
-  const out: Received = { total: 0, byTicker: {}, byYear: {}, undated: 0, pending: 0, pendingItems: [] };
+  const out: Received = { total: 0, byTicker: {}, byYear: {}, undated: 0, pending: 0, pendingItems: [], paidItems: [] };
   for (const p of pieces) {
     if (!p.lot.date) {
       if (!p.sale) out.undated += 1;
@@ -161,10 +165,14 @@ export function receivedDividends(pieces: Piece[], info: DivInfo, env: Env): Rec
         continue;
       }
       out.total += usd;
+      const paid = out.paidItems.find((x) => x.ticker === p.lot.ticker && x.ex === ex);
+      if (paid) paid.usd += usd;
+      else out.paidItems.push({ ticker: p.lot.ticker, ex, perShare: amt, usd });
       out.byTicker[p.lot.ticker] = (out.byTicker[p.lot.ticker] ?? 0) + usd;
       out.byYear[ex.slice(0, 4)] = (out.byYear[ex.slice(0, 4)] ?? 0) + usd;
     }
   }
+  out.paidItems.sort((a, b) => b.ex.localeCompare(a.ex) || a.ticker.localeCompare(b.ticker));
   return out;
 }
 

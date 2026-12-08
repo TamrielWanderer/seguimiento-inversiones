@@ -211,4 +211,6 @@ test("dividendos: lo que pasó la fecha ex pero todavía no se pagó va aparte",
   assert.equal(r.pendingItems.length, 1);
   assert.deepEqual({ ...r.pendingItems[0], usd: 0 }, { ticker: "MCD", ex: "2026-12-01", pay: "2026-12-15", usd: 0 });
   assert.equal(r.byYear["2026"], r.total);
+  assert.deepEqual(r.paidItems.map((x) => [x.ticker, x.ex, x.perShare]), [["MCD", "2026-09-01", 1.86]]);
+  near(r.paidItems[0].usd, r.total);
 });
