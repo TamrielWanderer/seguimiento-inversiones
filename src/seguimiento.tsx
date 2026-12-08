@@ -522,6 +522,9 @@ function parkOrphans(ls: { getItem(k: string): string | null; setItem(k: string,
   return { watch: allWatch, lots: allLots };
 }
 
+/** La fecha de una compra guardada; si no tiene una válida, el día en que se cargó. */
+const lotDateOr = (date: unknown, id: string): string => (typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : addedOn(id));
+
 function readPersisted(): { watch: string[]; lots: Lot[]; sales: Sale[]; extras: Extra[]; updatedAt?: string } | null {
   const ls = getStorage();
   if (!ls) return null;
@@ -546,7 +549,7 @@ function readPersisted(): { watch: string[]; lots: Lot[]; sales: Sale[]; extras:
             ticker: row.ticker,
             qty: row.qty,
             price: row.price,
-            date: typeof row.date === "string" ? row.date : "",
+            date: lotDateOr(row.date, row.id),
             ccy: readCcy(row),
             ...optFields(row),
           }];
@@ -633,7 +636,7 @@ function sanitizeLots(raw: unknown): Lot[] {
       ticker: row.ticker,
       qty: row.qty,
       price: row.price,
-      date: typeof row.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row.date) ? row.date : addedOn(id),
+      date: lotDateOr(row.date, id),
       ccy: readCcy(row),
       ...optFields(row),
     };
