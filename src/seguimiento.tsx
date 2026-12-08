@@ -633,7 +633,7 @@ function sanitizeLots(raw: unknown): Lot[] {
       ticker: row.ticker,
       qty: row.qty,
       price: row.price,
-      date: typeof row.date === "string" ? row.date : "",
+      date: typeof row.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row.date) ? row.date : addedOn(id),
       ccy: readCcy(row),
       ...optFields(row),
     };
@@ -742,8 +742,21 @@ function mergeBackup(current: { watch: string[]; lots: Lot[] }, incoming: { watc
   return { watch: ensureWatch(w, lots), lots };
 }
 
+function isoBA(d: Date): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Buenos_Aires", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+}
 function todayIsoBA(): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Buenos_Aires", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  return isoBA(new Date());
+}
+
+/**
+ * El día en que se cargó una compra, que va dentro de su identificador. Es la fecha que se usa
+ * cuando la compra no trae una: así toda compra tiene fecha y entra en dividendos e historia.
+ */
+function addedOn(id: string): string {
+  const m = /(?:^|-)(1[6-9]\d{11})(?:-|$)/.exec(id);
+  const ms = m ? Number(m[1]) : NaN;
+  return Number.isFinite(ms) && ms <= Date.now() + 86400000 ? isoBA(new Date(ms)) : todayIsoBA();
 }
 
 function formatStampBA(iso?: string | null): string {
@@ -2364,7 +2377,7 @@ function lotsFromValid(valid: { ticker: string; ccy: Ccy; qty: number; price: nu
     ticker: v.ticker,
     qty: v.qty,
     price: v.price,
-    date: v.date || "",
+    date: v.date || todayIsoBA(),
     ccy: v.ccy,
   }));
 }
@@ -2647,7 +2660,7 @@ export default function InversionesPage() {
   const [market, setMarket] = useState<FormMarket>("USD");
   const [qtyStr, setQtyStr] = useState("");
   const [pxStr, setPxStr] = useState("");
-  const [dateStr, setDateStr] = useState("");
+  const [dateStr, setDateStr] = useState(() => formatDate(todayIsoBA()));
   const [fxStr, setFxStr] = useState("");
   const [feeStr, setFeeStr] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -2933,17 +2946,19 @@ export default function InversionesPage() {
   };
 
   // ── Compras: agregar, editar, quitar ───────────────────────────────────────
-  const clearLotForm = () => { setQtyStr(""); setPxStr(""); setDateStr(""); setFxStr(""); setFeeStr(""); setFormError(""); setEditingId(null); };
+  const clearLotForm = () => { setQtyStr(""); setPxStr(""); setDateStr(formatDate(todayIsoBA())); setFxStr(""); setFeeStr(""); setFormError(""); setEditingId(null); };
   const saveLot = () => {
     setConfirmClear(false);
     const qty = parseNum(qtyStr, lotCcy);
     const price = parseNum(pxStr, lotCcy);
-    const date = parseDate(dateStr);
+    const typed = parseDate(dateStr);
+    // Sin fecha: la de hoy (o, al editar, el día en que se había cargado).
+    const date = typed === "" ? (editingId ? addedOn(editingId) : todayIsoBA()) : typed;
     if (!CATALOG[lotTicker]) { setFormError(tr("Elegí un título de la lista.")); return; }
     if ((market === "ARS" || market === "CED") && !BA[lotTicker]) { setFormError(tr("No hay cotización en BYMA para {0}. Cargalo como comprado en Nueva York.", lotTicker)); return; }
     if (qty === null || !(qty > 0)) { setFormError(tr("La cantidad tiene que ser un número mayor a cero.")); return; }
     if (price === null || !(price > 0)) { setFormError(tr("El precio tiene que ser un número mayor a cero.")); return; }
-    if (date === null) { setFormError(tr("Escribí la fecha como DD/MM/AAAA, o dejala vacía.")); return; }
+    if (date === null) { setFormError(tr("Escribí la fecha como DD/MM/AAAA. Si la dejás vacía, se usa la de hoy.")); return; }
     const fxIn = fxStr.trim() ? parseNum(fxStr, "ARS") : null;
     if (fxStr.trim() && (fxIn === null || !(fxIn > 0))) { setFormError(tr("El dólar de ese día tiene que ser un número mayor a cero (por ejemplo 1.575,50), o quedar vacío.")); return; }
     const feeIn = feeStr.trim() ? parseNum(feeStr, lotCcy) : null;
@@ -3166,6 +3181,7 @@ export default function InversionesPage() {
           </span>
         ) : null}
       </div>
+      <p className="inv-hint">{tr("La fecha arranca en hoy. Si la compra es vieja y no te acordás del día, poné una aproximada: define el dólar de la compra y desde cuándo se cuentan los dividendos.")}</p>
       {formError ? <Callout tone="danger">{formError}</Callout> : null}
     </div>
   );
