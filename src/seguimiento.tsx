@@ -27,7 +27,7 @@ import {
   type Theme,
   type ReactNode,
 } from "./ui";
-import { applySales, realizedBySale, receivedDividends, portfolioHistory, allocation, posKey, divFactor, depositResult, inflationOver, realReturn, compoundInflation, depositInOtherCurrency, xirr, positionFlows, realResultArs, dividendLedger, rebalance, alertHit, type PriceAlert, type DividendBook, type Flow, type Ccy, type Lot, type Sale, type Extra, type Env, type DivInfo } from "./calc";
+import { applySales, realizedBySale, receivedDividends, portfolioHistory, allocation, posKey, divFactor, depositResult, inflationOver, realReturn, compoundInflation, depositInOtherCurrency, xirr, positionFlows, realResultArs, dividendLedger, rebalance, alertHit, holdingsAt, salesOfYear, activeYears, type PriceAlert, type DividendBook, type Flow, type Ccy, type Lot, type Sale, type Extra, type Env, type DivInfo } from "./calc";
 import { interpretHoldings, type HoldingsParse } from "./tenencia";
 import { tr, setLang, readLang, monthShort, LANGS, type Lang } from "./i18n";
 import { DATOS } from "./datos.generado";
@@ -2909,6 +2909,9 @@ export default function InversionesPage() {
   const [alOp, setAlOp] = useState<"gte" | "lte">("gte");
   const [alPrice, setAlPrice] = useState("");
   const [alErr, setAlErr] = useState("");
+  // Resumen anual
+  const [taxYear, setTaxYear] = useState("");
+  const [taxMsg, setTaxMsg] = useState("");
   // Otros activos
   const [xOpen, setXOpen] = useState(false);
   const [xId, setXId] = useState<string | null>(null);
@@ -3154,7 +3157,7 @@ export default function InversionesPage() {
       ...extraRows.map((r) => ({ titulo: tr(r.x.name), sector: r.x.kind, pais: tr("Otros activos"), value: r.valueUsd })),
     ];
     return {
-      rows, positions, extraRows, realized, received, history, parts, unmatched: sr.unmatched, tir, realArs,
+      rows, positions, extraRows, realized, received, history, parts, unmatched: sr.unmatched, tir, realArs, pieces: sr.pieces,
       costUsd, valueUsd, pnlUsd: valueUsd - costUsd, dayUsd, costArs, valueArs, pnlArs: valueArs - costArs,
       ttmInc: sum(okRows, (r) => r.ttmInc),
       realizedUsd: sum(realized, (r) => r.pnlUsd), realizedArs: sum(realized, (r) => r.pnlArs),
@@ -3425,6 +3428,79 @@ export default function InversionesPage() {
       <div className="inv-row"><Button label={tr("Listo, quitar las cumplidas")} onClick={() => removeAlerts(alertsHit.map((a) => a.id))} /></div>
     </Callout>
   ) : null;
+
+  // ── Resumen anual (para la declaración de impuestos) ───────────────────────
+  const taxToday = todayIsoBA();
+  const taxYears = activeYears([...lots.map((l) => l.date), ...sales.map((s) => s.date), ...ledger.lines.map((l) => l.date), ...extras.map((x) => x.date)], taxToday);
+  // Por defecto, el último año cerrado (el que toca declarar); si no hay, el año en curso.
+  const taxY = taxYears.includes(taxYear) ? taxYear : taxYears[1] ?? taxYears[0];
+  const tax = useMemo(() => {
+    const current = taxY === taxToday.slice(0, 4);
+    const asOf = current ? taxToday : `${taxY}-12-31`;
+    const env: Env = { mepOn, mepToday: MEP_VENTA, audusd: AUDUSD };
+    /** Precio en USD de una unidad a esa fecha: el último cierre semanal completo, anclado al precio de hoy. */
+    const unitUsdOn = (x: { ticker: string; ccy: Ccy; ced?: boolean }): number | null => {
+      const u = unitOf(x);
+      if (!u.ok) return null;
+      if (current) return u.usd;
+      const h = D.hist;
+      const s = h?.series[x.ticker];
+      if (!h || !s) return null;
+      const last = s[h.weeks.length - 1];
+      if (!last) return null;
+      const cut = new Date(Date.parse(`${asOf}T12:00:00Z`) - 6 * 86400000).toISOString().slice(0, 10);
+      for (let i = h.weeks.length - 1; i >= 0; i--) {
+        const close = s[i];
+        if (h.weeks[i] <= cut && close != null) return (close * u.usd) / last;
+      }
+      return null;
+    };
+    const fx = current ? MEP_VENTA : mepOn(asOf);
+    const holdings = holdingsAt(computed.pieces, asOf, env).map((h) => { const px = unitUsdOn(h); return { ...h, valueUsd: px != null ? h.qty * px : null }; });
+    const others = computed.extraRows.filter((r) => !r.x.date || r.x.date <= asOf);
+    const valueUsd = holdings.reduce((s, h) => s + (h.valueUsd ?? 0), 0) + others.reduce((s, r) => s + r.valueUsd, 0);
+    const costUsd = holdings.reduce((s, h) => s + h.costUsd, 0) + others.reduce((s, r) => s + r.costUsd, 0);
+    const costArs = holdings.reduce((s, h) => s + h.costArs, 0) + others.reduce((s, r) => s + r.costArs, 0);
+    const yearSales = salesOfYear(computed.realized, taxY);
+    const divLines = ledger.lines.filter((l) => l.date.startsWith(taxY));
+    return {
+      current, asOf, fx, holdings, others, valueUsd, costUsd, costArs, sales: yearSales, divLines,
+      missing: holdings.filter((h) => h.valueUsd == null).length,
+      divGross: divLines.reduce((s, l) => s + (l.gross ?? l.net), 0),
+      divNet: divLines.reduce((s, l) => s + l.net, 0),
+    };
+  }, [computed, ledger, taxY, taxToday]);
+  const exportTax = () => {
+    const r2 = (n: number) => Math.round(n * 100) / 100;
+    const data = buildXlsx([
+      { name: tr("Resumen {0}", taxY), rows: [
+        [tr("Concepto"), "USD", tr("Pesos")],
+        [tr("Ventas: lo cobrado"), r2(tax.sales.total.proceedsUsd), r2(tax.sales.total.proceedsArs)],
+        [tr("Ventas: lo que habían costado"), r2(tax.sales.total.costUsd), r2(tax.sales.total.costArs)],
+        [tr("Ventas: resultado"), r2(tax.sales.total.pnlUsd), r2(tax.sales.total.pnlArs)],
+        [tr("Dividendos: bruto estimado"), r2(tax.divGross), null],
+        [tr("Dividendos: neto cobrado"), r2(tax.divNet), null],
+        [tr("Tenencia al {0}: valor", formatDate(tax.asOf)), r2(tax.valueUsd), tax.fx ? r2(tax.valueUsd * tax.fx) : null],
+        [tr("Tenencia al {0}: costo", formatDate(tax.asOf)), r2(tax.costUsd), r2(tax.costArs)],
+        [tr("Dólar MEP al {0}", formatDate(tax.asOf)), null, tax.fx ? r2(tax.fx) : null],
+      ] },
+      { name: tr("Ventas"), rows: [
+        [tr("Fecha de la venta"), tr("Título"), tr("Cantidad"), tr("Costo (USD)"), tr("Cobrado (USD)"), tr("Resultado (USD)"), tr("Costo (pesos)"), tr("Cobrado (pesos)"), tr("Resultado (pesos)")],
+        ...tax.sales.rows.map((r): XCell[] => [formatDate(r.sale.date), r.sale.ticker, r.qty, r2(r.costUsd), r2(r.proceedsUsd), r2(r.pnlUsd), r2(r.costArs), r2(r.proceedsArs), r2(r.pnlArs)]),
+      ] },
+      { name: tr("Tenencia"), rows: [
+        [tr("Título"), tr("Moneda"), tr("Cantidad"), tr("Costo (USD)"), tr("Costo (pesos)"), tr("Valor (USD)"), tr("Valor (pesos)")],
+        ...tax.holdings.map((h): XCell[] => [h.ced ? `${h.ticker} (CEDEAR USD)` : h.ticker, h.ccy, h.qty, r2(h.costUsd), r2(h.costArs), h.valueUsd != null ? r2(h.valueUsd) : null, h.valueUsd != null && tax.fx ? r2(h.valueUsd * tax.fx) : null]),
+        ...tax.others.map((r): XCell[] => [r.x.name, r.x.ccy, null, r2(r.costUsd), r2(r.costArs), r2(r.valueUsd), tax.fx ? r2(r.valueUsd * tax.fx) : null]),
+      ] },
+      { name: tr("Dividendos"), rows: [
+        [tr("Fecha ex"), tr("Título"), tr("Estimado bruto"), tr("Cobrado neto")],
+        ...tax.divLines.map((l): XCell[] => [formatDate(l.date), l.label, l.gross != null ? r2(l.gross) : null, r2(l.net)]),
+      ] },
+    ]);
+    const name = `resumen-${taxY}-${pfName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "cartera"}.xlsx`;
+    setTaxMsg(downloadBytes(name, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data) ? tr("Se descargó {0}.", name) : tr("Este navegador no dejó descargar el archivo."));
+  };
 
   // ── Recordatorio de respaldo ───────────────────────────────────────────────
   const BACKUP_EVERY_DAYS = 30;
@@ -3927,6 +4003,52 @@ export default function InversionesPage() {
                 {xError ? <Callout tone="danger">{xError}</Callout> : null}
               </div>
             ) : <Button label={tr("+ Otro activo")} onClick={() => openExtra()} />}
+          </Section>
+        ) : null}
+
+        {hasPort ? (
+          <Section heading={tr("Resumen anual para impuestos")} caption={tr("Lo que vendiste, lo que cobraste de dividendos y lo que tenías al cierre de cada año, para armar tu declaración o pasárselo a tu contador.")} collapsible defaultOpen={false}>
+            <div className="inv-inline-grid">
+              <Select label={tr("Año")} options={taxYears.map((y) => ({ value: y, label: y === taxToday.slice(0, 4) ? tr("{0} (en curso)", y) : y }))} value={taxY} onChange={(v: string) => { setTaxYear(v); setTaxMsg(""); }} />
+            </div>
+            <Metrics metrics={[
+              { value: MONEY(tax.sales.total.pnlUsd), label: tr("Resultado de las ventas"), detail: tax.sales.total.count ? `${PESOS(tax.sales.total.pnlArs, 0)} · ${tax.sales.total.count === 1 ? tr("1 venta") : tr("{0} ventas", tax.sales.total.count)}` : tr("Sin ventas en el año"), tone: tone(tax.sales.total.pnlUsd) },
+              { value: MONEY(tax.divNet), label: tr("Dividendos cobrados (neto)"), detail: tr("Bruto estimado: {0}", MONEY(tax.divGross)) },
+              { value: MONEY(tax.valueUsd), label: tax.current ? tr("Tenencia de hoy") : tr("Tenencia al {0}", formatDate(tax.asOf)), detail: tax.fx ? tr("{0} al dólar MEP de ese día ({1})", PESOS(tax.valueUsd * tax.fx, 0), PESOS(tax.fx, 0)) : tr("Sin dólar MEP para ese día") },
+            ]} />
+            {tax.sales.rows.length ? (
+              <Section heading={tr("Ventas del año")}>
+                <Table
+                  columns={[tr("Fecha"), tr("Título"), tr("Cantidad"), tr("Costo (USD)"), tr("Cobrado (USD)"), tr("Resultado (USD)"), tr("Resultado (pesos)")]}
+                  align={["start", "start", "end", "end", "end", "end", "end"]}
+                  rows={tax.sales.rows.map((r) => [fmtIso(r.sale.date), r.sale.ticker, qtyText(r.qty), MONEY(r.costUsd), MONEY(r.proceedsUsd), { text: MONEY(r.pnlUsd), tone: tone(r.pnlUsd) }, { text: PESOS(r.pnlArs, 0), tone: tone(r.pnlArs) }])}
+                  footer={[tr("Total"), "", "", MONEY(tax.sales.total.costUsd), MONEY(tax.sales.total.proceedsUsd), MONEY(tax.sales.total.pnlUsd), PESOS(tax.sales.total.pnlArs, 0)]}
+                />
+              </Section>
+            ) : null}
+            {tax.holdings.length || tax.others.length ? (
+              <Section heading={tax.current ? tr("Tenencia de hoy") : tr("Tenencia al {0}", formatDate(tax.asOf))}>
+                <Table
+                  columns={[tr("Título"), tr("Cantidad"), tr("Costo (USD)"), tr("Costo (pesos)"), tr("Valor (USD)"), tr("Valor (pesos)")]}
+                  align={["start", "end", "end", "end", "end", "end"]}
+                  rows={[
+                    ...tax.holdings.map((h) => [h.ccy === "ARS" ? `${h.ticker} (BYMA)` : h.ced ? `${h.ticker} (CEDEAR USD)` : h.ticker, qtyText(h.qty), MONEY(h.costUsd), PESOS(h.costArs, 0), h.valueUsd != null ? MONEY(h.valueUsd) : { text: tr("Sin precio"), tone: "warning" as const }, h.valueUsd != null && tax.fx ? PESOS(h.valueUsd * tax.fx, 0) : "—"]),
+                    ...tax.others.map((r) => [r.x.name, "—", MONEY(r.costUsd), PESOS(r.costArs, 0), MONEY(r.valueUsd), tax.fx ? PESOS(r.valueUsd * tax.fx, 0) : "—"]),
+                  ]}
+                  footer={[tr("Total"), "", MONEY(tax.costUsd), PESOS(tax.costArs, 0), MONEY(tax.valueUsd), tax.fx ? PESOS(tax.valueUsd * tax.fx, 0) : "—"]}
+                />
+              </Section>
+            ) : null}
+            <p className="inv-hint">
+              {tr("El costo en pesos usa el dólar MEP del día de cada compra; el resultado de las ventas, el de cada fecha.")}{" "}
+              {tax.current ? "" : tr("El valor al cierre es una estimación con el último cierre semanal del año, y los otros activos figuran con el valor que cargaste hoy.") + " "}
+              {tax.missing ? tr("{0} títulos no tienen precio para esa fecha y no suman al valor.", tax.missing) + " " : ""}
+              {tr("Los organismos de impuestos pueden pedir otras valuaciones (por ejemplo, la cotización oficial al 31 de diciembre): usalo como punto de partida y consultá a tu contador. No es asesoramiento impositivo.")}
+            </p>
+            <div className="inv-row">
+              <Button label={tr("Descargar este resumen en Excel")} onClick={exportTax} />
+            </div>
+            {taxMsg ? <Callout tone="info">{taxMsg}</Callout> : null}
           </Section>
         ) : null}
 

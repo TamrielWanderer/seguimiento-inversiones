@@ -338,3 +338,33 @@ test("objetivos de reparto: cuánto falta, y cómo repartir plata nueva sin vend
   assert.equal(alertHit({ id: "1", ticker: "KO", ba: true, op: "lte", price: 30000 }, 29000), true);
   assert.equal(alertHit({ id: "1", ticker: "KO", ba: true, op: "lte", price: 30000 }, null), false);
 });
+
+test("resumen anual: tenencia a una fecha, ventas del año y años con movimientos", async () => {
+  const { holdingsAt, salesOfYear, activeYears } = await import("../src/calc.ts");
+  const lots = [
+    { id: "a", ticker: "KO", qty: 10, price: 50, date: "2025-01-10", ccy: "USD" },
+    { id: "b", ticker: "GGAL", qty: 100, price: 1000, date: "2025-06-10", ccy: "ARS" },
+    { id: "c", ticker: "KO", qty: 5, price: 60, date: "2026-01-10", ccy: "USD" },
+  ];
+  const sales = [{ id: "s", ticker: "KO", qty: 4, price: 70, date: "2025-06-10", ccy: "USD" }];
+  const sr = applySales(lots, sales);
+  // Al 31/12/2025: 6 KO (10 − 4 vendidas) y 100 GGAL; la compra de 2026 todavía no existe
+  const h25 = holdingsAt(sr.pieces, "2025-12-31", env);
+  assert.deepEqual(h25.map((x) => [x.ticker, x.qty]), [["GGAL", 100], ["KO", 6]]);
+  near(h25[1].costUsd, 300);
+  near(h25[0].costUsd, 100000 / 1200);
+  near(h25[0].costArs, 100000);
+  // Antes de la venta, las 10 KO
+  assert.deepEqual(holdingsAt(sr.pieces, "2025-03-01", env).map((x) => [x.ticker, x.qty]), [["KO", 10]]);
+  assert.deepEqual(holdingsAt(sr.pieces, "2026-12-31", env).map((x) => [x.ticker, x.qty]), [["GGAL", 100], ["KO", 11]]);
+  const realized = realizedBySale(sr.pieces, env);
+  const y25 = salesOfYear(realized, "2025");
+  assert.equal(y25.total.count, 1);
+  near(y25.total.costUsd, 200);
+  near(y25.total.proceedsUsd, 280);
+  near(y25.total.pnlUsd, 80);
+  near(y25.total.pnlArs, 280 * 1200 - 200 * 1000);
+  assert.equal(salesOfYear(realized, "2026").total.count, 0);
+  assert.deepEqual(activeYears(["2024-05-01", "2026-01-10", ""], "2026-12-09"), ["2026", "2025", "2024"]);
+  assert.deepEqual(activeYears([], "2026-12-09"), ["2026"]);
+});
