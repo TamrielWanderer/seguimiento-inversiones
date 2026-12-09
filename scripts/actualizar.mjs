@@ -6,6 +6,7 @@
 //
 // Si un título falla, se conserva su último dato (con su fecha) y se anota en "errors".
 import fs from "node:fs";
+import { actualizarLicitaciones } from "./licitaciones.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { armar, FILES, readJson } from "./armar.mjs";
@@ -30,7 +31,24 @@ async function realSources() {
       clearTimeout(t);
     }
   };
+  // Páginas del sitio oficial donde la Secretaría de Finanzas publica los llamados a licitación.
+  const getText = async (url) => {
+    if (new URL(url).origin !== "https://www.argentina.gob.ar") throw new Error(`dirección no permitida: ${url}`);
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 30000);
+    try {
+      const r = await fetch(url, { signal: ctrl.signal, headers: { "user-agent": "seguimiento-inversiones/3", accept: "text/html" } });
+      if (!r.ok) throw new Error(`HTTP ${r.status} en ${url}`);
+      if (new URL(r.url).origin !== "https://www.argentina.gob.ar") throw new Error(`${url} redirige fuera del sitio oficial`);
+      const text = await r.text();
+      if (text.length > 3_000_000) throw new Error(`página demasiado grande: ${url}`);
+      return text;
+    } finally {
+      clearTimeout(t);
+    }
+  };
   return {
+    pagina: getText,
     chart: (sym, days = 400) => yf.chart(sym, { period1: new Date(Date.now() - days * DAY), interval: "1d", events: "div" }),
     // Un solo pedido por título: fechas de dividendos y resultados, y los datos fundamentales de «Investigación».
     summary: (sym) => yf.quoteSummary(sym, { modules: ["calendarEvents", "summaryDetail", "defaultKeyStatistics", "financialData"] }, { validateResult: false }),
@@ -82,6 +100,8 @@ function sampleSources(dir) {
     pausa: 0,
     bonosByma: async (panel) => (fs.existsSync(file(`byma_${panel}`)) ? load(`byma_${panel}`) : []),
     bonos: async (panel) => (fs.existsSync(file(`bonos_${panel}`)) ? load(`bonos_${panel}`) : []),
+    // Páginas guardadas como { "html": "…" } en pagina_<dirección>.json
+    pagina: async (url) => load(`pagina_${url.replace(/^https:\/\//, "")}`).html,
   };
 }
 
@@ -311,6 +331,16 @@ export async function actualizar({ src, catalogo, prev, now = new Date(), log = 
   const bonds = Object.keys(bondItems).length ? { asOf: bondFresh ? now.toISOString() : prev.bonds?.asOf ?? null, via: bondVia, items: bondItems } : null;
   log(`Bonos, letras y ON: ${Object.keys(bondItems).length} símbolos con precio (ON: ${bondVia.O}, letras: ${bondVia.L}, bonos: ${bondVia.B}).`);
 
+  // Licitaciones del Tesoro: los llamados nuevos se buscan en la corrida completa (dos veces por día
+  // y al subir cambios). Si el sitio no responde, quedan las que ya se conocían.
+  let tenders = prev.tenders?.items?.length ? prev.tenders : null;
+  if (!rapido && src.pagina) {
+    const r = await actualizarLicitaciones({ pagina: src.pagina, prev: prev.tenders?.items || [], todayIso: todayBA });
+    for (const e of r.errores) log(`Licitaciones: ${e}`);
+    tenders = r.items.length || r.listaOk ? { asOf: r.listaOk ? now.toISOString() : prev.tenders?.asOf ?? null, items: r.items } : null;
+    log(`Licitaciones: ${r.items.length} en los datos, ${r.nuevos} ${r.nuevos === 1 ? "nueva" : "nuevas"}.`);
+  }
+
   // Control de ratios: si el precio deja de coincidir con el ratio cargado, puede haber cambiado.
   for (const t of catalogo.titulos) {
     const r = t.byma?.ratio;
@@ -346,6 +376,7 @@ export async function actualizar({ src, catalogo, prev, now = new Date(), log = 
     news,
     hist: { weeks, series },
     ...(bonds ? { bonds } : {}),
+    ...(tenders ? { tenders } : {}),
     errors,
   };
   const total = catalogo.titulos.length;

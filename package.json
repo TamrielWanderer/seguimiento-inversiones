@@ -11,7 +11,7 @@
     "armar": "node scripts/armar.mjs",
     "build": "node scripts/armar.mjs && tsc --noEmit && vite build",
     "vista": "vite preview",
-    "probar": "node --test scripts/calculos.test.mjs scripts/cartera.test.mjs"
+    "probar": "node --test scripts/calculos.test.mjs scripts/cartera.test.mjs scripts/licitaciones.test.mjs"
   },
   "engines": {
     "node": ">=22.18"
