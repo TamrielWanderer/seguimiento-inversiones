@@ -124,7 +124,7 @@ test("armar: deja afuera lo inválido y escribe el módulo de datos", () => {
   const catalogo = { seguidosPorDefecto: ["AAA", "ZZZ"], titulos: [{ ticker: "AAA", nombre: "A" }, { ticker: "ZZZ", nombre: "Z" }] };
   const mercado = { generatedAt: "2026-11-17T22:00:00Z", sessions: {}, fx: { mep: { compra: 1, venta: 2 } }, catalog: { AAA: { price: 1 } }, ba: {}, div: {}, earnings: {}, indices: [] };
   const noticias = { tickers: { AAA: { date: "2026-11-17", text: "x", news: [{ href: "javascript:alert(1)" }] }, QQQ: { text: "y", news: [] } }, calendar: [{ date: "17/11", ticker: "AAA" }] };
-  const { dataset, problems } = buildDataset(catalogo, mercado, noticias);
+  const { dataset, problems } = buildDataset(catalogo, mercado, noticias, new Date("2026-11-18T12:00:00Z"));
   assert.deepEqual(dataset.order, ["AAA"]);
   assert.deepEqual(dataset.watchDefault, ["AAA"]);
   assert.equal(dataset.notes.calendar.length, 0);
