@@ -241,3 +241,18 @@ test("si a la serie le falta la última rueda, se completa con el precio de meta
   assert.equal(withLatestSession(full, meta, tz).length, 2);
   assert.equal(withLatestSession(full, {}, tz).length, 2);
 });
+
+test("bonos, letras y ON: panel de data912 a precios por símbolo", async () => {
+  const { bondPanel } = await import("./calculos.mjs");
+  const panel = [
+    { symbol: "AL30", q_bid: 10, px_bid: 87000, px_ask: 87200, q_ask: 5, v: 1000, q_op: 12, c: 87150.123456, pct_change: 0.456 },
+    { symbol: "al30d", c: 58.2, pct_change: -0.1 },
+    { symbol: "SINPRECIO", c: 0, pct_change: 0 },
+    { symbol: "MAL SIMBOLO", c: 10 },
+    { symbol: "S16F7", c: 100.755 },
+    null,
+  ];
+  assert.deepEqual(bondPanel(panel, "B"), { AL30: [87150.1235, 0.46, "B"], AL30D: [58.2, -0.1, "B"], S16F7: [100.755, null, "B"] });
+  assert.deepEqual(bondPanel(null, "L"), {});
+  assert.deepEqual(bondPanel({ error: "x" }, "L"), {});
+});

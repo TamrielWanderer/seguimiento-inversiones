@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { armar, FILES, readJson } from "./armar.mjs";
-import { quoteFromChart, dividendsFromChart, applyCalendarEvents, indexFromChart, fxFromDolarApi, mepHistory, inflationSeries, bankRates, extendedFromQuote, isoInTz, newsFromSearch, newsKeywords, baQuoteFromChart, isAmbiguousTicker, weekAxis, weeklySeries, mergeDivHist, impliedRatio } from "./calculos.mjs";
+import { quoteFromChart, dividendsFromChart, applyCalendarEvents, indexFromChart, fxFromDolarApi, mepHistory, inflationSeries, bankRates, extendedFromQuote, isoInTz, newsFromSearch, newsKeywords, baQuoteFromChart, isAmbiguousTicker, weekAxis, weeklySeries, mergeDivHist, impliedRatio, bondPanel } from "./calculos.mjs";
 
 const DAY = 86400000;
 const args = process.argv.slice(2);
@@ -39,6 +39,8 @@ async function realSources() {
     mepHist: () => getJson("https://api.argentinadatos.com/v1/cotizaciones/dolares/bolsa"),
     inflacion: () => getJson("https://api.argentinadatos.com/v1/finanzas/indices/inflacion"),
     plazoFijo: () => getJson("https://api.argentinadatos.com/v1/finanzas/tasas/plazoFijo"),
+    // Paneles de BYMA: arg_bonds (bonos), arg_notes (letras) y arg_corp (obligaciones negociables).
+    bonos: (panel) => getJson(`https://data912.com/live/${panel}`),
   };
 }
 
@@ -68,6 +70,7 @@ function sampleSources(dir) {
     mepHist: async () => load("mep_hist"),
     inflacion: async () => load("inflacion"),
     plazoFijo: async () => load("plazo_fijo"),
+    bonos: async (panel) => (fs.existsSync(file(`bonos_${panel}`)) ? load(`bonos_${panel}`) : []),
   };
 }
 
@@ -245,6 +248,25 @@ export async function actualizar({ src, catalogo, prev, now = new Date(), log = 
     }
   }
 
+  // Bonos, letras y obligaciones negociables de BYMA, para valuar solos los «otros activos» que
+  // tengan símbolo. Cada panel que falle conserva los precios de la corrida anterior.
+  const bondItems = {};
+  let bondPanels = 0;
+  for (const [panel, kind] of [["arg_corp", "O"], ["arg_notes", "L"], ["arg_bonds", "B"]]) {
+    try {
+      if (!src.bonos) throw new Error("sin fuente");
+      const got = bondPanel(await src.bonos(panel), kind);
+      if (!Object.keys(got).length) throw new Error("panel vacío");
+      Object.assign(bondItems, got);
+      bondPanels++;
+    } catch (e) {
+      for (const [sym, row] of Object.entries(prev.bonds?.items || {})) if (row?.[2] === kind && !bondItems[sym]) bondItems[sym] = row;
+      log(`Bonos (${panel}): sin datos nuevos (${e?.message || e}).`);
+    }
+  }
+  const bonds = Object.keys(bondItems).length ? { asOf: bondPanels ? now.toISOString() : prev.bonds?.asOf ?? null, items: bondItems } : null;
+  log(`Bonos, letras y ON: ${Object.keys(bondItems).length} símbolos con precio.`);
+
   // Control de ratios: si el precio deja de coincidir con el ratio cargado, puede haber cambiado.
   for (const t of catalogo.titulos) {
     const r = t.byma?.ratio;
@@ -278,6 +300,7 @@ export async function actualizar({ src, catalogo, prev, now = new Date(), log = 
     indices,
     news,
     hist: { weeks, series },
+    ...(bonds ? { bonds } : {}),
     errors,
   };
   const total = catalogo.titulos.length;

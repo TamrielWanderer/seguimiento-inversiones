@@ -27,7 +27,7 @@ import {
   type Theme,
   type ReactNode,
 } from "./ui";
-import { applySales, realizedBySale, receivedDividends, portfolioHistory, allocation, posKey, divFactor, depositResult, inflationOver, realReturn, compoundInflation, depositInOtherCurrency, xirr, positionFlows, realResultArs, dividendLedger, rebalance, alertHit, holdingsAt, salesOfYear, activeYears, type PriceAlert, type DividendBook, type Flow, type Ccy, type Lot, type Sale, type Extra, type Env, type DivInfo } from "./calc";
+import { applySales, realizedBySale, receivedDividends, portfolioHistory, allocation, posKey, divFactor, depositResult, inflationOver, realReturn, compoundInflation, depositInOtherCurrency, xirr, positionFlows, realResultArs, dividendLedger, rebalance, alertHit, holdingsAt, salesOfYear, activeYears, guessPer, extraLiveValue, type PriceAlert, type DividendBook, type Flow, type Ccy, type Lot, type Sale, type Extra, type Env, type DivInfo } from "./calc";
 import { interpretHoldings, type HoldingsParse } from "./tenencia";
 import { tr, setLang, readLang, monthShort, LANGS, type Lang } from "./i18n";
 import { DATOS } from "./datos.generado";
@@ -118,6 +118,8 @@ export type Dataset = {
   indices: IndexRow[];
   /** [sector, país] por título */
   meta?: Record<string, [string, string]>;
+  /** Bonos, letras y ON de BYMA: símbolo → [precio cada 100 nominales, variación del día en %, tipo B/L/O]. */
+  bonds?: { asOf: string | null; items: Record<string, [number, number | null, string]> } | null;
   /** Cierres semanales de 5 años, alineados a weeks */
   hist?: { weeks: string[]; series: Record<string, (number | null)[]> } | null;
   notes: {
@@ -525,6 +527,17 @@ function mergePlan(a: Plan, b: Plan): Plan {
   };
 }
 
+/** Último precio de un bono, letra u ON de BYMA (cada 100 nominales); null si la página no lo tiene. */
+const bondPrice = (sym: string): number | null => D.bonds?.items?.[sym.toUpperCase()]?.[0] ?? null;
+const hasBonds = (): boolean => Boolean(D.bonds && Object.keys(D.bonds.items).length);
+/** Para pesos se busca el símbolo tal cual; para dólares, también con la D de la especie en dólares. */
+function bondSymbolFor(symbol: string, ccy: "ARS" | "USD"): string | null {
+  const s = symbol.toUpperCase().replace(/\s+/g, "").replace(/\.BA$/, "");
+  if (!s) return null;
+  if (ccy === "USD" && !/[DC]$/.test(s) && bondPrice(`${s}D`) != null) return `${s}D`;
+  return bondPrice(s) != null ? s : null;
+}
+
 function sanitizeExtras(raw: unknown): Extra[] {
   if (!Array.isArray(raw)) return [];
   const out: Extra[] = [];
@@ -535,7 +548,7 @@ function sanitizeExtras(raw: unknown): Extra[] {
     if (typeof r.id !== "string" || seen.has(r.id) || typeof r.name !== "string" || !r.name.trim()) continue;
     if (typeof r.cost !== "number" || !Number.isFinite(r.cost) || r.cost < 0 || typeof r.value !== "number" || !Number.isFinite(r.value) || r.value < 0) continue;
     seen.add(r.id);
-    out.push({ id: r.id, name: r.name.slice(0, 60), kind: typeof r.kind === "string" ? r.kind.slice(0, 30) : "Otro", ccy: r.ccy === "ARS" ? "ARS" : "USD", cost: r.cost, value: r.value, date: typeof r.date === "string" ? r.date : "", ...(posNum(r.fx) ? { fx: r.fx } : {}) });
+    out.push({ id: r.id, name: r.name.slice(0, 60), kind: typeof r.kind === "string" ? r.kind.slice(0, 30) : "Otro", ccy: r.ccy === "ARS" ? "ARS" : "USD", cost: r.cost, value: r.value, date: typeof r.date === "string" ? r.date : "", ...(typeof r.sym === "string" && /^[A-Z0-9]{2,12}$/.test(r.sym) && posNum(r.qty) ? { sym: r.sym, qty: r.qty, per: r.per === 1 ? 1 as const : 100 as const } : {}), ...(posNum(r.fx) ? { fx: r.fx } : {}) });
   }
   return out;
 }
@@ -2501,7 +2514,12 @@ function holdingsToPortfolio(h: HoldingsParse): { lots: Lot[]; extras: Extra[] }
   const today = todayIsoBA();
   const stamp = Date.now();
   const lots: Lot[] = h.positions.map((p, i) => ({ id: `ten-${stamp}-${i}-${p.ticker}`, ticker: p.ticker, qty: p.qty, price: p.price, date: today, ccy: p.ccy, ...(p.ced ? { ced: true } : {}) }));
-  const extras: Extra[] = h.others.map((o, i) => ({ id: `ten-${stamp}-x${i}`, name: o.name, kind: o.kind, ccy: o.ccy, cost: o.cost, value: o.value, date: today }));
+  const extras: Extra[] = h.others.map((o, i) => {
+    // Si es un bono, una letra o una ON que la página conoce, queda enlazado a su precio.
+    const sym = bondSymbolFor(o.symbol, o.ccy);
+    const px = sym ? bondPrice(sym) : null;
+    return { id: `ten-${stamp}-x${i}`, name: o.name, kind: o.kind, ccy: o.ccy, cost: o.cost, value: o.value, date: today, ...(sym && px ? { sym, qty: o.qty, per: guessPer(o.qty, px, o.value) } : {}) };
+  });
   return { lots, extras };
 }
 
@@ -2510,7 +2528,7 @@ function mergeExtrasByName(current: Extra[], incoming: Extra[]): Extra[] {
   const out = current.slice();
   for (const x of incoming) {
     const i = out.findIndex((e) => e.name === x.name && e.ccy === x.ccy);
-    if (i >= 0) out[i] = { ...out[i], value: x.value };
+    if (i >= 0) out[i] = { ...out[i], value: x.value, ...(x.sym ? { sym: x.sym, qty: x.qty, per: x.per } : {}) };
     else out.push(x);
   }
   return out;
@@ -2914,6 +2932,8 @@ export default function InversionesPage() {
   const [taxMsg, setTaxMsg] = useState("");
   // Otros activos
   const [xOpen, setXOpen] = useState(false);
+  const [xSym, setXSym] = useState("");
+  const [xQty, setXQty] = useState("");
   const [xId, setXId] = useState<string | null>(null);
   const [xName, setXName] = useState("");
   const [xKind, setXKind] = useState(EXTRA_KINDS[0]);
@@ -3129,11 +3149,14 @@ export default function InversionesPage() {
       // Rendimiento anual según las fechas de cada compra y venta; con menos de 3 meses no se muestra.
       tir: xirr(flowsByKey.get(p.key) ?? [], TIR_MIN_DAYS),
     })).sort((a, b) => b.valueUsd - a.valueUsd);
-    const extraRows = extras.map((x) => {
+    const extraRows = extras.map((x0) => {
+      // Con símbolo y precio del día, el valor se calcula solo; si no, queda el que cargó la persona.
+      const liveValue = extraLiveValue(x0, bondPrice);
+      const x = liveValue != null ? { ...x0, value: liveValue } : x0;
       const fx = lotFx({ date: x.date, fx: x.fx } as Lot).rate;
       const costUsd = x.ccy === "ARS" ? x.cost / fx : x.cost;
       const valueUsd = x.ccy === "ARS" ? x.value / MEP_VENTA : x.value;
-      return { x, costUsd, valueUsd, costArs: x.ccy === "ARS" ? x.cost : x.cost * fx, valueArs: valueUsd * MEP_VENTA, pct: x.cost ? (x.value / x.cost - 1) * 100 : 0 };
+      return { x, live: liveValue != null, costUsd, valueUsd, costArs: x.ccy === "ARS" ? x.cost : x.cost * fx, valueArs: valueUsd * MEP_VENTA, pct: x.cost ? (x.value / x.cost - 1) * 100 : 0 };
     });
     const okRows = rows.filter((r) => r.ok);
     const sum = <T,>(xs: T[], f: (x: T) => number) => xs.reduce((s, x) => s + f(x), 0);
@@ -3331,7 +3354,7 @@ export default function InversionesPage() {
       ] },
       { name: tr("Otros activos"), rows: [
         [tr("Nombre"), tr("Tipo"), tr("Moneda"), tr("Fecha"), tr("Lo que pusiste"), tr("Lo que vale hoy")],
-        ...extras.map((x): XCell[] => [x.name, tr(x.kind), x.ccy, x.date ? formatDate(x.date) : "", x.cost, x.value]),
+        ...computed.extraRows.map(({ x }): XCell[] => [x.name, x.sym ? `${tr(x.kind)} · ${x.sym}` : tr(x.kind), x.ccy, x.date ? formatDate(x.date) : "", x.cost, Math.round(x.value * 100) / 100]),
       ] },
       { name: tr("Dividendos"), rows: [
         [tr("Fecha ex"), tr("Título"), tr("Estimado bruto"), tr("Cobrado neto"), tr("Origen")],
@@ -3514,21 +3537,35 @@ export default function InversionesPage() {
   const openExtra = (x?: Extra) => {
     const num = (n: number) => String(n).replace(".", ",");
     setXOpen(true); setXError("");
+    setXSym(x?.sym ?? ""); setXQty(x?.qty ? num(x.qty) : "");
     setXId(x?.id ?? null); setXName(x?.name ?? ""); setXKind(x?.kind ?? EXTRA_KINDS[0]); setXCcy(x?.ccy ?? "USD");
     setXCost(x ? num(x.cost) : ""); setXValue(x ? num(x.value) : ""); setXDate(x?.date ? formatDate(x.date) : "");
   };
   const saveExtra = () => {
     const cost = parseNum(xCost, xCcy);
-    const value = parseNum(xValue, xCcy);
     const date = parseDate(xDate);
+    // Con símbolo de BYMA: hace falta la cantidad, y el valor de hoy puede quedar vacío.
+    const symTyped = xSym.trim().toUpperCase();
+    const sym = symTyped ? bondSymbolFor(symTyped, xCcy) : null;
+    const qty = symTyped ? parseNum(xQty, "ARS") : null;
+    const px = sym ? bondPrice(sym) : null;
+    if (symTyped && (!sym || !px)) { setXError(tr("No encontré {0} entre los bonos, letras y ON de BYMA. Revisá el símbolo o dejalo vacío y cargá el valor a mano.", symTyped)); return; }
+    if (symTyped && (qty === null || !(qty > 0))) { setXError(tr("Con símbolo hace falta la cantidad de nominales que tenés.")); return; }
+    const typedValue = xValue.trim() ? parseNum(xValue, xCcy) : null;
+    const per = sym && px && qty ? guessPer(qty, px, typedValue) : 100;
+    const value = xValue.trim() ? typedValue : sym && px && qty ? (qty * px) / per : null;
     if (!xName.trim()) { setXError(tr("Ponele un nombre (por ejemplo «Bono AL30» o «Fondo en dólares»).")); return; }
     if (cost === null || cost < 0) { setXError(tr("Lo que pusiste tiene que ser un número.")); return; }
     if (value === null || value < 0) { setXError(tr("Lo que vale hoy tiene que ser un número.")); return; }
     if (date === null) { setXError(tr("Escribí la fecha como DD/MM/AAAA, o dejala vacía.")); return; }
-    const x: Extra = { id: xId ?? newId(), name: xName.trim().slice(0, 60), kind: xKind, ccy: xCcy, cost, value, date };
+    const x: Extra = { id: xId ?? newId(), name: xName.trim().slice(0, 60), kind: xKind, ccy: xCcy, cost, value, date, ...(sym && qty ? { sym, qty, per } : {}) };
     setExtras((prev) => (xId ? prev.map((e) => (e.id === xId ? x : e)) : [...prev, x]));
     setXOpen(false); setXId(null);
   };
+
+  const xSymFound = xSym.trim() ? bondSymbolFor(xSym.trim(), xCcy) : null;
+  const xQtyNum = xQty.trim() ? parseNum(xQty, "ARS") : null;
+  const xSymPreview = xSymFound && xQtyNum && xQtyNum > 0 ? (xQtyNum * (bondPrice(xSymFound) ?? 0)) / guessPer(xQtyNum, bondPrice(xSymFound) ?? 0, xValue.trim() ? parseNum(xValue, xCcy) : null) : null;
 
   // ── Fechas y calendario ────────────────────────────────────────────────────
   const todayIso = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Buenos_Aires", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
@@ -3970,13 +4007,14 @@ export default function InversionesPage() {
         ) : null}
 
         {extras.length || xOpen ? (
-          <Section heading={tr("Otros activos")} id="otros" caption={tr("Bonos, obligaciones negociables, fondos, efectivo o lo que no tenga cotización acá. El valor de hoy lo actualizás vos.")}>
+          <Section heading={tr("Otros activos")} id="otros" caption={hasBonds() ? tr("Bonos, obligaciones negociables, fondos, efectivo o lo que no tenga cotización acá. Si le ponés el símbolo de BYMA a un bono, una letra o una ON, el valor de hoy se actualiza solo; el resto lo actualizás vos.") : tr("Bonos, obligaciones negociables, fondos, efectivo o lo que no tenga cotización acá. El valor de hoy lo actualizás vos.")}>
             {extras.length ? (
               <Table
                 columns={[tr("Nombre"), tr("Tipo"), tr("Fecha"), tr("Pusiste"), tr("Vale hoy"), "%", ""]}
                 align={["start", "start", "start", "end", "end", "end", "end"]}
                 rows={computed.extraRows.map((r) => [
-                  tr(r.x.name), tr(r.x.kind), r.x.date ? formatDate(r.x.date) : "—", money(r.x.ccy, r.x.cost), money(r.x.ccy, r.x.value),
+                  tr(r.x.name), r.x.sym ? `${tr(r.x.kind)} · ${r.x.sym}` : tr(r.x.kind), r.x.date ? formatDate(r.x.date) : "—", money(r.x.ccy, r.x.cost),
+                  r.live ? { text: `${money(r.x.ccy, r.x.value)} ↻`, tone: undefined } : r.x.sym ? { text: money(r.x.ccy, r.x.value), tone: "warning" as const } : money(r.x.ccy, r.x.value),
                   { text: PCT(r.pct), tone: tone(r.pct) },
                   <span className="inv-row" style={{ justifyContent: "flex-end", flexWrap: "nowrap" }}>
                     <Button label={tr("Actualizar")} onClick={() => openExtra(r.x)} />
@@ -3984,6 +4022,12 @@ export default function InversionesPage() {
                   </span>,
                 ])}
               />
+            ) : null}
+            {computed.extraRows.some((r) => r.x.sym) ? (
+              <p className="inv-hint">
+                {tr("↻ El valor sale del último precio de BYMA por la cantidad de nominales.")}
+                {computed.extraRows.some((r) => r.x.sym && !r.live) ? " " + tr("En amarillo: tiene símbolo pero hoy no llegó su precio, así que queda el último valor cargado.") : ""}
+              </p>
             ) : null}
             {xOpen ? (
               <div className="inv-inline">
@@ -3994,8 +4038,11 @@ export default function InversionesPage() {
                   <Select label={tr("Moneda")} options={[{ value: "USD", label: tr("Dólares") }, { value: "ARS", label: tr("Pesos") }]} value={xCcy} onChange={(v: string) => setXCcy(v === "ARS" ? "ARS" : "USD")} />
                   <Input label={tr("Fecha")} value={xDate} onChange={setXDate} placeholder="DD/MM/AAAA" />
                   <Input label={tr("Lo que pusiste ({0})", xCcy)} value={xCost} onChange={setXCost} placeholder="1.000" />
-                  <Input label={tr("Lo que vale hoy ({0})", xCcy)} value={xValue} onChange={setXValue} placeholder="1.100" />
+                  <Input label={tr("Lo que vale hoy ({0})", xCcy)} value={xValue} onChange={setXValue} placeholder={xSymPreview != null ? formatDec(xSymPreview, 2) : "1.100"} />
+                  {hasBonds() ? <Input label={tr("Símbolo en BYMA (opcional)")} value={xSym} onChange={setXSym} placeholder="AL30" /> : null}
+                  {hasBonds() && xSym.trim() ? <Input label={tr("Cantidad de nominales")} value={xQty} onChange={setXQty} placeholder="1.000" /> : null}
                 </div>
+                {hasBonds() ? <p className="inv-hint">{xSym.trim() ? (xSymFound ? tr("{0} cotiza a {1} cada 100 nominales. Si dejás vacío «Lo que vale hoy», se calcula con la cantidad.", xSymFound, formatDec(bondPrice(xSymFound) ?? 0, 2)) : tr("Todavía no encuentro ese símbolo.")) : tr("Para bonos, letras y obligaciones negociables: con el símbolo (AL30, GD30, S16F7…) y la cantidad de nominales, el valor de hoy se actualiza solo con el precio de BYMA.")}</p> : null}
                 <div className="inv-row">
                   <Button label={xId ? tr("Guardar cambios") : tr("Agregar")} variant="primary" onClick={saveExtra} />
                   <Button label={tr("Cancelar")} onClick={() => { setXOpen(false); setXId(null); }} />

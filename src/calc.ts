@@ -6,7 +6,15 @@ export type Ccy = "USD" | "ARS" | "AUD";
 export type Lot = { id: string; ticker: string; qty: number; price: number; date: string; ccy: Ccy; fx?: number; fee?: number; ced?: boolean };
 export type Sale = { id: string; ticker: string; qty: number; price: number; date: string; ccy: Ccy; fx?: number; fee?: number; ced?: boolean };
 /** Activo sin cotización automática (bono, ON, fondo, efectivo...): el valor lo actualiza la persona. */
-export type Extra = { id: string; name: string; kind: string; ccy: "USD" | "ARS"; cost: number; value: number; date: string; fx?: number };
+export type Extra = {
+  id: string; name: string; kind: string; ccy: "USD" | "ARS"; cost: number; value: number; date: string; fx?: number;
+  /**
+   * Opcional, para bonos, letras y ON que cotizan en BYMA: el símbolo, la cantidad de nominales y si
+   * el precio es por 1 o por cada 100 nominales. Con esos datos el valor de hoy se calcula solo;
+   * `value` queda como respaldo para cuando no hay precio.
+   */
+  sym?: string; qty?: number; per?: 1 | 100;
+};
 
 export const posKey = (x: { ticker: string; ccy: Ccy; ced?: boolean }): string => `${x.ticker}|${x.ccy}${x.ced ? "|D" : ""}`;
 
@@ -572,4 +580,24 @@ export function activeYears(dates: string[], todayIso: string): string[] {
   const last = Number(todayIso.slice(0, 4));
   const first = ys.length ? Math.min(...ys, last) : last;
   return Array.from({ length: last - first + 1 }, (_, i) => String(last - i));
+}
+
+// ── Bonos, letras y ON con precio automático ────────────────────────────────
+
+/**
+ * ¿El precio es por 1 o por cada 100 nominales? BYMA publica cada 100, pero algunos bancos muestran
+ * el precio por unidad: se elige lo que deje el valor más cerca del que ya se conoce. Sin
+ * referencia, 100.
+ */
+export function guessPer(qty: number, price: number, knownValue: number | null): 1 | 100 {
+  if (!(qty > 0) || !(price > 0) || knownValue == null || !(knownValue > 0)) return 100;
+  const off = (per: number) => Math.abs(Math.log((qty * price) / per / knownValue));
+  return off(1) < off(100) ? 1 : 100;
+}
+
+/** Valor de hoy de un «otro activo» con símbolo: cantidad × precio ÷ (1 o 100). null si no tiene símbolo o no hay precio. */
+export function extraLiveValue(x: Extra, priceOf: (sym: string) => number | null): number | null {
+  if (!x.sym || !x.qty || !(x.qty > 0)) return null;
+  const px = priceOf(x.sym);
+  return px != null && px > 0 ? (x.qty * px) / (x.per ?? 100) : null;
 }
