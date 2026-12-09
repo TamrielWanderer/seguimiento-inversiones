@@ -300,7 +300,7 @@ export function impliedRatio(nyPrice, ccl, baPrice) {
  * Inflación mensual de ArgentinaDatos ([{ fecha: "2026-10-31", valor: 2.3 }]) como pares
  * ["2026-10", 2.3], del más viejo al más nuevo, solo los últimos `keep` meses.
  */
-export function inflationSeries(rows, keep = 36) {
+export function inflationSeries(rows, keep = 120) {
   const byMonth = new Map();
   for (const r of rows || []) {
     if (!r || typeof r.fecha !== "string" || !Number.isFinite(r.valor) || !/^\d{4}-\d{2}/.test(r.fecha)) continue;

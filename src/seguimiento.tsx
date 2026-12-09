@@ -27,7 +27,7 @@ import {
   type Theme,
   type ReactNode,
 } from "./ui";
-import { applySales, realizedBySale, receivedDividends, portfolioHistory, allocation, posKey, divFactor, depositResult, inflationOver, realReturn, compoundInflation, depositInOtherCurrency, type Ccy, type Lot, type Sale, type Extra, type Env, type DivInfo } from "./calc";
+import { applySales, realizedBySale, receivedDividends, portfolioHistory, allocation, posKey, divFactor, depositResult, inflationOver, realReturn, compoundInflation, depositInOtherCurrency, xirr, positionFlows, realResultArs, type Flow, type Ccy, type Lot, type Sale, type Extra, type Env, type DivInfo } from "./calc";
 import { interpretHoldings, type HoldingsParse } from "./tenencia";
 import { tr, setLang, readLang, monthShort, LANGS, type Lang } from "./i18n";
 import { DATOS } from "./datos.generado";
@@ -207,6 +207,8 @@ const TABS: { value: MainTab; label: string; short: string }[] = [
   { value: "info", label: "Ayuda", short: "Ayuda" },
 ];
 const FLAT = 0.05;
+/** Con menos días que estos entre la primera compra y hoy, la TIR no se muestra: anualizar poco tiempo exagera. */
+const TIR_MIN_DAYS = 90;
 
 // ── Fechas ───────────────────────────────────────────────────────────────────
 
@@ -2969,6 +2971,8 @@ export default function InversionesPage() {
       a.costArs += r.costArs; a.valueArs += r.valueArs; a.ttmInc += r.ttmInc; a.ok = a.ok && r.ok; a.divKnown = a.divKnown && r.divKnown;
       byKey.set(r.key, a);
     }
+    const today = todayIsoBA();
+    const flowsByKey = positionFlows(sr.pieces, env, today, (x) => { const u = unitOf(x); return u.ok ? u.usd : null; });
     const positions = Array.from(byKey.values()).map((p) => ({
       ...p,
       pnlN: p.valueN - p.costN,
@@ -2978,6 +2982,8 @@ export default function InversionesPage() {
       // En pesos: el costo al dólar del día de cada compra y el valor al dólar de hoy (incluye la devaluación).
       pctArs: p.costArs ? ((p.valueArs - p.costArs) / p.costArs) * 100 : 0,
       yoc: p.costUsd ? (p.ttmInc / p.costUsd) * 100 : 0,
+      // Rendimiento anual según las fechas de cada compra y venta; con menos de 3 meses no se muestra.
+      tir: xirr(flowsByKey.get(p.key) ?? [], TIR_MIN_DAYS),
     })).sort((a, b) => b.valueUsd - a.valueUsd);
     const extraRows = extras.map((x) => {
       const fx = lotFx({ date: x.date, fx: x.fx } as Lot).rate;
@@ -2998,12 +3004,16 @@ export default function InversionesPage() {
     const history = D.hist
       ? portfolioHistory(sr.pieces, { weeks: D.hist.weeks, series: (t) => D.hist?.series[t] ?? null, unitUsdToday: (x) => { const u = unitOf(x); return u.ok ? u.usd : null; }, benchmark: "SPY" }, env)
       : { points: [], skipped: 0 };
+    // TIR de toda la cartera: todas las compras y ventas (también lo ya vendido) más los otros activos.
+    const allFlows: Flow[] = [...Array.from(flowsByKey.values()).flat(), ...extraRows.flatMap((r) => (r.x.date ? [{ date: r.x.date, amount: -r.costUsd }, { date: today, amount: r.valueUsd }] : []))];
+    const tir = xirr(allFlows, TIR_MIN_DAYS);
+    const realArs = realResultArs([...okRows.map((r) => ({ date: r.lot.date, costArs: r.costArs })), ...extraRows.map((r) => ({ date: r.x.date, costArs: r.costArs }))], valueArs, D.macro?.inflacion ?? [], today);
     const parts = [
       ...positions.filter((p) => p.ok).map((p) => ({ titulo: p.label, sector: D.meta?.[p.ticker]?.[0] ?? tr("Otros"), pais: p.ccy === "ARS" && BA[p.ticker]?.kind === "local" ? tr("Argentina") : D.meta?.[p.ticker]?.[1] ?? tr("Otros"), value: p.valueUsd })),
       ...extraRows.map((r) => ({ titulo: tr(r.x.name), sector: r.x.kind, pais: tr("Otros activos"), value: r.valueUsd })),
     ];
     return {
-      rows, positions, extraRows, realized, received, history, parts, unmatched: sr.unmatched,
+      rows, positions, extraRows, realized, received, history, parts, unmatched: sr.unmatched, tir, realArs,
       costUsd, valueUsd, pnlUsd: valueUsd - costUsd, dayUsd, costArs, valueArs, pnlArs: valueArs - costArs,
       ttmInc: sum(okRows, (r) => r.ttmInc),
       realizedUsd: sum(realized, (r) => r.pnlUsd), realizedArs: sum(realized, (r) => r.pnlArs),
@@ -3335,6 +3345,8 @@ export default function InversionesPage() {
             <dl className="inv-sum-stats">
               <div><dt>{tr("Resultado en dólares")}</dt><dd className={sgn(computed.pnlUsd)}>{MONEY(computed.pnlUsd)}<small>{PCT(computed.pct)}</small></dd></div>
               <div><dt>{tr("Resultado en pesos")}</dt><dd className={sgn(computed.pnlArs)}>{PESOS(computed.pnlArs, 0)}<small>{PCT(computed.pctArs)}</small></dd></div>
+              {computed.tir != null ? <div><dt>{tr("Rendimiento anual (TIR)")}</dt><dd className={sgn(computed.tir)}>{PCT(computed.tir)}<small>{tr("en dólares, por año")}</small></dd></div> : null}
+              {computed.realArs ? <div><dt>{tr("En pesos, contra la inflación")}</dt><dd className={sgn(computed.realArs.pct)}>{PCT(computed.realArs.pct)}<small>{tr("inflación a superar: {0}", YLD(computed.realArs.inflationPct, 1))}{computed.realArs.estimated ? "*" : ""}</small></dd></div> : null}
               {sales.length ? <div><dt>{tr("Ya vendido")}</dt><dd className={sgn(computed.realizedUsd)}>{MONEY(computed.realizedUsd)}<small>{tr("resultado de ")}{sales.length === 1 ? tr("1 venta") : tr("{0} ventas", sales.length)}</small></dd></div> : null}
               <div><dt>{tr("Dividendos cobrados")}</dt><dd>{MONEY(computed.received.total)}<small>{computed.received.pending > 0 ? tr("estimado · {0} por cobrar", MONEY(computed.received.pending)) : tr("estimado")}</small></dd></div>
             </dl>
@@ -3393,8 +3405,8 @@ export default function InversionesPage() {
           <Section heading={tr("Posiciones")}>
             <Table
               sortable
-              columns={[tr("Título"), tr("Mercado"), tr("Cantidad"), tr("Costo"), tr("Valor"), tr("Resultado"), tr("% en pesos"), tr("% en dólares"), tr("Dividendo s/costo"), ""]}
-              align={["start", "start", "end", "end", "end", "end", "end", "end", "end", "end"]}
+              columns={[tr("Título"), tr("Mercado"), tr("Cantidad"), tr("Costo"), tr("Valor"), tr("Resultado"), tr("% en pesos"), tr("% en dólares"), tr("TIR anual"), tr("Dividendo s/costo"), ""]}
+              align={["start", "start", "end", "end", "end", "end", "end", "end", "end", "end", "end"]}
               rows={computed.positions.map((p) => [
                 p.ticker,
                 p.market,
@@ -3404,10 +3416,16 @@ export default function InversionesPage() {
                 p.ok ? { text: money(p.ccy, p.pnlN), tone: tone(p.pnlN) } : "—",
                 p.ok ? { text: PCT(p.pctArs), tone: tone(p.pctArs) } : "—",
                 p.ok ? { text: PCT(p.pctUsd), tone: tone(p.pctUsd) } : "—",
+                p.ok && p.tir != null ? { text: PCT(p.tir), tone: tone(p.tir) } : "—",
                 p.yoc > 0 ? YLD(p.yoc) : "—",
                 <Button label={tr("Vender")} onClick={() => startSell(p.key)} />,
               ])}
             />
+            <p className="inv-hint">
+              {tr("TIR anual: el rendimiento por año en dólares, teniendo en cuenta la fecha de cada compra y de cada venta, sin dividendos. Aparece cuando la primera compra tiene al menos 3 meses.")}
+              {computed.realArs ? " " + tr("Contra la inflación: tu valor de hoy en pesos comparado con lo que pusiste, llevado a pesos de hoy con la inflación del INDEC desde cada compra.") : (D.macro?.inflacion?.length && computed.costArs > 0 ? " " + tr("El resultado contra la inflación no se muestra porque hay compras anteriores a {0}, donde empiezan los datos de inflación.", `${monthShort(Number(D.macro.inflacion[0][0].slice(5, 7)) - 1)} ${D.macro.inflacion[0][0].slice(0, 4)}`) : "")}
+              {computed.realArs?.estimated ? " " + tr("* Los días que el INDEC todavía no publicó se estiman con el último dato.") : ""}
+            </p>
             {sellPos ? (
               <div className="inv-inline">
                 <h3>{tr("Vender ")}{sellPos.ticker} ({sellPos.market})</h3>
@@ -3784,6 +3802,8 @@ export default function InversionesPage() {
             <li><b>{tr("Otros activos.")}</b>{tr(" Bonos, fondos o efectivo se cargan con lo que pusiste y lo que valen hoy; ese valor lo actualizás vos.")}</li>
             <li><b>{tr("Varias carteras.")}</b>{tr(" Podés tener una por persona o por broker y cambiar entre ellas arriba de todo en Cartera.")}</li>
             <li><b>{tr("El gráfico de la cartera")}</b>{tr(" compara tus títulos con haber puesto la misma plata, en las mismas fechas, en el S&P 500. Las posiciones en pesos se siguen con el precio de Nueva York.")}</li>
+            <li><b>{tr("Rendimiento anual (TIR).")}</b>{tr(" El resultado total no dice en cuánto tiempo se logró. La TIR sí: es la tasa anual en dólares que explica lo que tenés hoy según cuándo hiciste cada compra y cada venta. No incluye dividendos.")}</li>
+            <li><b>{tr("Contra la inflación.")}</b>{tr(" Ganar en pesos no siempre es ganar: la página ajusta lo que pusiste por la inflación del INDEC desde cada compra y te dice si tu cartera compra más o menos que entonces.")}</li>
             <li><b>{tr("Los dividendos")}</b>{tr(" son estimados, antes de impuestos: lo que pagó cada título después de tu fecha de compra, por tu cantidad (ajustada por el ratio en los CEDEARs).")}</li>
             <li><b>{tr("Los precios no son en vivo.")}</b>{tr(" Se actualizan cada 30 minutos mientras los mercados están abiertos, con unos 15 minutos de demora.")}</li>
             <li><b>{tr("Los números con punto.")}</b>{tr(" En pesos, «12.350» es doce mil trescientos cincuenta. En dólares, «17.945» es diecisiete con 945.")}</li>

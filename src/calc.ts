@@ -315,3 +315,134 @@ export function depositInOtherCurrency(amount: number, final: number, ccy: "ARS"
   const end = ccy === "ARS" ? final / fxEnd : final * fxEnd;
   return { start, end, pct: (end / start - 1) * 100 };
 }
+
+// ── Rendimiento anualizado (TIR) y resultado contra la inflación ────────────
+
+/** Movimiento de plata: negativo lo que pusiste, positivo lo que recibiste (o lo que vale hoy). */
+export type Flow = { date: string; amount: number };
+
+const dayNum = (iso: string): number => Math.round(Date.parse(`${iso}T12:00:00Z`) / 86400000);
+
+/**
+ * Tasa interna de retorno anual (en %) de movimientos con fecha: la tasa que, aplicada a cada peso
+ * o dólar desde el día en que entró, da lo que hay hoy. A diferencia del resultado total, tiene en
+ * cuenta cuándo se hizo cada compra. null si no hay con qué calcularla (falta plata puesta o
+ * recibida) o si todo pasó en menos de `minDays` días (anualizar tan poco tiempo no dice nada).
+ */
+export function xirr(flows: Flow[], minDays = 1): number | null {
+  const fs = flows.filter((f) => f.date && Number.isFinite(f.amount) && f.amount !== 0);
+  if (!fs.some((f) => f.amount < 0) || !fs.some((f) => f.amount > 0)) return null;
+  const t0 = Math.min(...fs.map((f) => dayNum(f.date)));
+  const t1 = Math.max(...fs.map((f) => dayNum(f.date)));
+  if (t1 - t0 < minDays) return null;
+  const xs = fs.map((f) => ({ t: (dayNum(f.date) - t0) / 365, a: f.amount }));
+  const npv = (r: number) => xs.reduce((s, x) => s + x.a / (1 + r) ** x.t, 0);
+  // Bisección: el valor actual baja al subir la tasa cuando la plata entra antes de salir.
+  let lo = -0.9999;
+  let hi = 1;
+  let flo = npv(lo);
+  let fhi = npv(hi);
+  while (flo * fhi > 0 && hi < 1e6) { hi *= 4; fhi = npv(hi); }
+  if (flo * fhi > 0) return null;
+  for (let i = 0; i < 200 && hi - lo > 1e-10; i++) {
+    const mid = (lo + hi) / 2;
+    const fm = npv(mid);
+    if (fm === 0) { lo = hi = mid; break; }
+    if (flo * fm < 0) { hi = mid; fhi = fm; } else { lo = mid; flo = fm; }
+  }
+  return ((lo + hi) / 2) * 100;
+}
+
+/**
+ * Movimientos en USD de cada posición (por posKey): cada compra con su costo en su fecha, cada
+ * venta con lo cobrado y, para lo que sigue en cartera, el valor de hoy. Sin dividendos.
+ * Una posición con alguna compra sin fecha o sin cotización no entra.
+ */
+export function positionFlows(pieces: Piece[], env: Env, todayIso: string, unitUsdToday: (x: { ticker: string; ccy: Ccy; ced?: boolean }) => number | null): Map<string, Flow[]> {
+  const out = new Map<string, Flow[]>();
+  const bad = new Set<string>();
+  for (const p of pieces) {
+    const key = posKey(p.lot);
+    if (!p.lot.date) { bad.add(key); continue; }
+    const flows = out.get(key) ?? [];
+    flows.push({ date: p.lot.date, amount: -amounts(p.qty * p.lot.price + p.fee, p.lot.ccy, p.lot, env).usd });
+    if (p.sale) {
+      flows.push({ date: p.sale.date || todayIso, amount: amounts(p.qty * p.sale.price - p.saleFee, p.sale.ccy, p.sale, env).usd });
+    } else {
+      const u = unitUsdToday(p.lot);
+      if (u == null) { bad.add(key); continue; }
+      flows.push({ date: todayIso, amount: p.qty * u });
+    }
+    out.set(key, flows);
+  }
+  for (const k of bad) out.delete(k);
+  return out;
+}
+
+/**
+ * Cuánto subieron los precios entre dos fechas según la inflación mensual [mes, %] (1,25 = 25 %).
+ * Los meses incompletos se prorratean por día. Para los meses que el INDEC todavía no publicó se
+ * usa el último dato (`estimated`). null si la serie no llega hasta la fecha de inicio.
+ */
+export function inflationFactor(series: [string, number][], fromIso: string, toIso: string): { factor: number; estimated: boolean } | null {
+  if (!series.length || !fromIso || !toIso) return null;
+  if (toIso <= fromIso) return { factor: 1, estimated: false };
+  const rates = new Map(series);
+  const firstMonth = series[0][0];
+  const [lastMonth, lastRate] = series[series.length - 1];
+  if (fromIso.slice(0, 7) < firstMonth) return null;
+  let factor = 1;
+  let estimated = false;
+  let y = Number(fromIso.slice(0, 4));
+  let m = Number(fromIso.slice(5, 7));
+  const endMonth = toIso.slice(0, 7);
+  for (;;) {
+    const month = `${y}-${String(m).padStart(2, "0")}`;
+    if (month > endMonth) break;
+    const next = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+    const start = `${month}-01`;
+    const dim = dayNum(`${next}-01`) - dayNum(start);
+    const a = Math.max(dayNum(fromIso), dayNum(start));
+    const b = Math.min(dayNum(toIso), dayNum(`${next}-01`));
+    let rate = rates.get(month);
+    if (rate == null) {
+      if (month < lastMonth) return null;
+      rate = lastRate;
+      if (b > a) estimated = true;
+    }
+    if (b > a) factor *= (1 + rate / 100) ** ((b - a) / dim);
+    if (m === 12) { y += 1; m = 1; } else m += 1;
+  }
+  return { factor, estimated };
+}
+
+export type RealResult = {
+  /** Lo que pusiste, llevado a pesos de hoy con la inflación. */
+  adjustedCost: number;
+  /** Ganancia o pérdida de poder de compra, en pesos de hoy y en %. */
+  pnl: number; pct: number;
+  /** Inflación promedio que tuvieron que superar tus compras, ponderada por monto (%). */
+  inflationPct: number;
+  /** Algún mes usó el último dato publicado porque el INDEC todavía no informó el suyo. */
+  estimated: boolean;
+};
+
+/**
+ * Resultado real en pesos: compara el valor de hoy con lo que costó cada compra ajustado por la
+ * inflación desde su fecha. null si alguna compra es anterior al comienzo de la serie.
+ */
+export function realResultArs(items: { date: string; costArs: number }[], valueArs: number, series: [string, number][], todayIso: string): RealResult | null {
+  let cost = 0;
+  let adjustedCost = 0;
+  let estimated = false;
+  for (const it of items) {
+    if (!(it.costArs > 0)) continue;
+    const f = inflationFactor(series, it.date, todayIso);
+    if (!f) return null;
+    cost += it.costArs;
+    adjustedCost += it.costArs * f.factor;
+    estimated = estimated || f.estimated;
+  }
+  if (!(adjustedCost > 0)) return null;
+  return { adjustedCost, pnl: valueArs - adjustedCost, pct: (valueArs / adjustedCost - 1) * 100, inflationPct: (adjustedCost / cost - 1) * 100, estimated };
+}

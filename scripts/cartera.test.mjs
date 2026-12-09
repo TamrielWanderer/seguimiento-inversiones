@@ -189,7 +189,7 @@ test("plazo fijo contra inflación y dólar", async () => {
 test("inflación y tasas de plazo fijo de ArgentinaDatos", async () => {
   const { inflationSeries, bankRates } = await import("./calculos.mjs");
   assert.deepEqual(inflationSeries([{ fecha: "2026-10-31", valor: 2.4 }, { fecha: "2026-09-30", valor: 2.2 }, { fecha: "mal", valor: 1 }, { fecha: "2026-08-31", valor: null }]), [["2026-09", 2.2], ["2026-10", 2.4]]);
-  assert.equal(inflationSeries(Array.from({ length: 50 }, (_, i) => ({ fecha: `20${10 + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, "0")}-28`, valor: 1 }))).length, 36);
+  assert.equal(inflationSeries(Array.from({ length: 130 }, (_, i) => ({ fecha: `20${10 + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, "0")}-28`, valor: 1 }))).length, 120);
   assert.deepEqual(bankRates([{ entidad: " Banco A ", tnaClientes: 0.265, tnaNoClientes: null }, { entidad: "Banco B", tnaClientes: null, tnaNoClientes: 0.31 }, { entidad: "Banco C", tnaClientes: 28.5 }, { entidad: "Sin tasa" }, null]),
     [{ b: "Banco B", tna: 31 }, { b: "Banco C", tna: 28.5 }, { b: "Banco A", tna: 26.5 }]);
 });
@@ -252,4 +252,44 @@ test("tenencia del banco: acciones y CEDEARs como compras, bonos y desconocidos 
   assert.deepEqual(h.errors.map((e) => e.row), [8]);
   // Una lista de compras (la plantilla) no es una tenencia
   assert.equal(interpretHoldings([["Acción", "Mercado/Moneda", "Cantidad", "Precio de compra", "Fecha de compra"], ["PBR", "USD", "10", "17,30", "16/11/2026"]], {}), null);
+});
+
+test("TIR: tiene en cuenta cuándo entró cada compra", async () => {
+  const { xirr, positionFlows } = await import("../src/calc.ts");
+  // 100 que en un año son 110: 10 % anual
+  near(xirr([{ date: "2025-01-01", amount: -100 }, { date: "2026-01-01", amount: 110 }]), 10, 1e-4);
+  // 100 que en dos años son 121: también 10 % anual, aunque el resultado total sea 21 %
+  near(xirr([{ date: "2024-01-01", amount: -100 }, { date: "2026-01-01", amount: 121 }]), 10, 0.05);
+  // Dos aportes: el segundo estuvo la mitad del tiempo
+  const r = xirr([{ date: "2025-01-01", amount: -100 }, { date: "2025-07-02", amount: -100 }, { date: "2026-01-01", amount: 215 }]);
+  assert.ok(r > 9.9 && r < 10.3, String(r));
+  near(xirr([{ date: "2025-01-01", amount: -100 }, { date: "2026-01-01", amount: 50 }]), -50, 1e-4);
+  assert.equal(xirr([{ date: "2025-01-01", amount: -100 }]), null);
+  assert.equal(xirr([{ date: "2025-01-01", amount: -100 }, { date: "2025-01-20", amount: 105 }], 90), null);
+  // Movimientos por posición: compra, venta parcial y lo que queda valuado a hoy
+  const lots = [{ id: "a", ticker: "KO", qty: 10, price: 50, date: "2025-01-10", ccy: "USD" }, { id: "b", ticker: "GGAL", qty: 100, price: 1000, date: "2025-01-10", ccy: "ARS" }, { id: "c", ticker: "SINF", qty: 1, price: 1, date: "", ccy: "USD" }];
+  const sales = [{ id: "s", ticker: "KO", qty: 4, price: 60, date: "2025-06-10", ccy: "USD" }];
+  const flows = positionFlows(applySales(lots, sales).pieces, env, "2026-01-10", (x) => (x.ticker === "KO" ? 70 : x.ticker === "GGAL" ? 2 : 1));
+  assert.deepEqual(flows.get("KO|USD").map((f) => [f.date, f.amount]).sort(), [["2025-01-10", -200], ["2025-01-10", -300], ["2025-06-10", 240], ["2026-01-10", 420]].sort());
+  assert.deepEqual(flows.get("GGAL|ARS").map((f) => [f.date, f.amount]), [["2025-01-10", -100], ["2026-01-10", 200]]);
+  assert.equal(flows.has("SINF|USD"), false);
+});
+
+test("resultado real en pesos: el costo se ajusta por la inflación desde cada compra", async () => {
+  const { inflationFactor, realResultArs } = await import("../src/calc.ts");
+  const serie = [["2026-01", 10], ["2026-02", 10], ["2026-03", 10]];
+  near(inflationFactor(serie, "2026-01-01", "2026-03-01").factor, 1.21);
+  near(inflationFactor(serie, "2026-01-01", "2026-01-16").factor, 1.1 ** (15 / 31));
+  near(inflationFactor(serie, "2026-03-10", "2026-03-10").factor, 1);
+  // Abril todavía no se publicó: se usa el último dato y se avisa
+  const abril = inflationFactor(serie, "2026-03-01", "2026-05-01");
+  near(abril.factor, 1.21);
+  assert.equal(abril.estimated, true);
+  assert.equal(inflationFactor(serie, "2025-12-31", "2026-03-01"), null);
+  // 1000 puestos el 1/1 con 21 % de inflación: hacen falta 1210 para empatar
+  const real = realResultArs([{ date: "2026-01-01", costArs: 1000 }], 1331, serie, "2026-03-01");
+  near(real.adjustedCost, 1210);
+  near(real.pct, 10);
+  near(real.inflationPct, 21);
+  assert.equal(realResultArs([{ date: "2020-01-01", costArs: 1000 }], 1331, serie, "2026-03-01"), null);
 });
