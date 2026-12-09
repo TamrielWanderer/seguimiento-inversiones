@@ -86,6 +86,7 @@ solos a las 3 semanas, para que no queden viejos:
 - **Ventas** desde el botón «Vender» de cada posición (se descuentan primero las compras más viejas).
 - **Otros activos** (bonos, ON, fondos, efectivo) con lo que se puso y lo que valen hoy.
 - **Varias carteras** en el mismo navegador, y una cartera de ejemplo para probar.
+- **La tenencia del banco**: en «Importar y respaldo» se puede arrastrar el Excel de «Tenencia de activos» que exporta el banco o el broker (probado con Santander). Las acciones y CEDEARs entran como compras con fecha de hoy y el costo que informa el banco; los bonos, letras y títulos que la página no sigue van a «Otros activos» (`src/tenencia.ts`).
 
 `datos/catalogo.json` guarda, por título, el **ratio** del CEDEAR o de la acción local
 (`byma.ratio`: cuántos equivalen a 1 acción de Nueva York), el **sector** y el **país**. El ratio se

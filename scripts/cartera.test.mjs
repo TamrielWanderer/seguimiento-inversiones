@@ -214,3 +214,42 @@ test("dividendos: lo que pasó la fecha ex pero todavía no se pagó va aparte",
   assert.deepEqual(r.paidItems.map((x) => [x.ticker, x.ex, x.perShare]), [["MCD", "2026-09-01", 1.86]]);
   near(r.paidItems[0].usd, r.total);
 });
+
+test("tenencia del banco: acciones y CEDEARs como compras, bonos y desconocidos como otros activos", async () => {
+  const { interpretHoldings, parseArNumber } = await import("../src/tenencia.ts");
+  near(parseArNumber("$ 9.225,00"), 9225);
+  near(parseArNumber("-$ 7.725,00"), -7725);
+  near(parseArNumber("+$ 58.080,00"), 58080);
+  near(parseArNumber("1.210"), 1210);
+  near(parseArNumber("5.000.000"), 5000000);
+  near(parseArNumber("$ 1,008"), 1.008);
+  near(parseArNumber(12.5), 12.5);
+  assert.equal(parseArNumber("Sin información"), null);
+  // Mismo formato que exporta Santander («Tenencia de Activos»), con números inventados.
+  const rows = [
+    ["Categoría", "Símbolo", "Descripción", "Cantidad", "Último Precio", "Monto Actual", "Resultado", "Moneda", "Disponible"],
+    ["Acciones", "YPFD", "YPF S.A.", "100", "$ 5.000,00", "$ 500.000,00", "+$ 50.000,00", "ARS", "Sí"],
+    ["Acciones", "CRES", "CRESUD S.A.", "1.200", "$ 1.500,00", "$ 1.800.000,00", "Sin información", "ARS", "Sí"],
+    ["Cedears", "MCD", "MC DONALDS CORP. (CEDEAR)", "20", "$ 20.000,00", "$ 400.000,00", "-$ 40.000,00", "ARS", "Sí"],
+    ["Cedears", "MCDD", "MC DONALDS CORP. (CEDEAR)", "10", "U$S 14,00", "U$S 140,00", "+U$S 20,00", "USD", "Sí"],
+    ["Bonos", "S16F7", "LECAP TESORO NACIONAL VTO. 16/02/2027", "2.000.000", "$ 1,008", "$ 2.015.100,00", "Sin información", "ARS", "Sí"],
+    ["Acciones", "MOLA", "MOLINOS AGRO S.A.", "10", "$ 17.000,00", "$ 170.000,00", "+$ 20.000,00", "ARS", "Sí"],
+    ["Acciones", "XXXX", "FILA ROTA", "cero", "$ 1,00", "$ 1,00", "", "ARS", "Sí"],
+    ["", "", "", "", "", "", "", "", ""],
+  ];
+  const h = interpretHoldings(rows, { YPFD: "YPF", CRES: "CRESY", MCD: "MCD" });
+  assert.deepEqual(h.positions.map((p) => [p.ticker, p.ccy, p.ced, p.qty, p.costKnown]), [
+    ["YPF", "ARS", false, 100, true], ["CRESY", "ARS", false, 1200, false], ["MCD", "ARS", false, 20, true], ["MCD", "USD", true, 10, true],
+  ]);
+  near(h.positions[0].price, 4500);    // (500.000 − 50.000) / 100
+  near(h.positions[1].price, 1500);    // sin resultado: el precio de hoy
+  near(h.positions[2].price, 22000);   // (400.000 + 40.000) / 20
+  near(h.positions[3].price, 12);
+  assert.deepEqual(h.others.map((o) => [o.name, o.kind, o.ccy, o.cost, o.value, o.costKnown]), [
+    ["S16F7 · LECAP TESORO NACIONAL VTO. 16/02/2027", "Bono", "ARS", 2015100, 2015100, false],
+    ["MOLA · MOLINOS AGRO S.A.", "Otro", "ARS", 150000, 170000, true],
+  ]);
+  assert.deepEqual(h.errors.map((e) => e.row), [8]);
+  // Una lista de compras (la plantilla) no es una tenencia
+  assert.equal(interpretHoldings([["Acción", "Mercado/Moneda", "Cantidad", "Precio de compra", "Fecha de compra"], ["PBR", "USD", "10", "17,30", "16/11/2026"]], {}), null);
+});
