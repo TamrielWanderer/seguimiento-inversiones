@@ -4186,7 +4186,7 @@ export default function InversionesPage() {
       {tab === "calor" ? (
       <>
         {alertsBanner}
-        <Section heading={tr("Tu lista")} caption={tr("Estos títulos aparecen acá, en Dividendos y en Noticias. Los que tenés en cartera se agregan solos.")} actions={<Button label={tr("Volver a la lista inicial")} onClick={() => setWatch([...DEFAULT_WATCH])} />}>
+        <Section heading={tr("Tu lista")} caption={tr("Estos títulos aparecen acá, en Dividendos y en las noticias de Investigación. Los que tenés en cartera se agregan solos.")} actions={<Button label={tr("Volver a la lista inicial")} onClick={() => setWatch([...DEFAULT_WATCH])} />}>
           <WatchPicker followed={followed} held={heldTickers} onAdd={addToWatch} onRemove={removeFromWatch} />
         </Section>
         {followed.length > 0 ? (
