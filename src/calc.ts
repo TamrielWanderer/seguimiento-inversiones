@@ -446,3 +446,47 @@ export function realResultArs(items: { date: string; costArs: number }[], valueA
   if (!(adjustedCost > 0)) return null;
   return { adjustedCost, pnl: valueArs - adjustedCost, pct: (valueArs / adjustedCost - 1) * 100, inflationPct: (adjustedCost / cost - 1) * 100, estimated };
 }
+
+// ── Dividendos realmente cobrados ───────────────────────────────────────────
+
+/** Un cobro cargado a mano (por ejemplo, de un título que la página no sigue). */
+export type ManualDividend = { id: string; date: string; label: string; usd: number };
+/**
+ * Lo que la persona anotó sobre sus dividendos: la retención que se descuenta de los estimados
+ * (en %), lo cobrado neto de cada pago (`ticker|fecha ex` → USD; 0 = no lo cobró) y cobros a mano.
+ */
+export type DividendBook = { tax: number; paid: Record<string, number>; manual: ManualDividend[] };
+export type DividendLine = {
+  key: string; label: string; date: string;
+  /** Monto por acción y estimado bruto; null en los cobros a mano. */
+  perShare: number | null; gross: number | null;
+  net: number;
+  source: "estimado" | "confirmado" | "manual";
+};
+export type DividendLedger = { lines: DividendLine[]; gross: number; net: number; byYear: Record<string, number>; confirmed: number };
+
+export const dividendKey = (ticker: string, ex: string): string => `${ticker}|${ex}`;
+
+/**
+ * Une los pagos estimados con lo anotado: si un pago tiene el neto cobrado, vale ese; si no, el
+ * estimado menos la retención. Los cobros a mano se suman. Del más nuevo al más viejo.
+ */
+export function dividendLedger(paid: PaidDividend[], book: DividendBook): DividendLedger {
+  const keep = 1 - Math.min(100, Math.max(0, book.tax || 0)) / 100;
+  const lines: DividendLine[] = paid.map((p) => {
+    const key = dividendKey(p.ticker, p.ex);
+    const own = book.paid[key];
+    const confirmed = typeof own === "number" && Number.isFinite(own) && own >= 0;
+    return { key, label: p.ticker, date: p.ex, perShare: p.perShare, gross: p.usd, net: confirmed ? own : p.usd * keep, source: confirmed ? "confirmado" : "estimado" };
+  });
+  for (const m of book.manual) lines.push({ key: `m|${m.id}`, label: m.label, date: m.date, perShare: null, gross: null, net: m.usd, source: "manual" });
+  lines.sort((a, b) => b.date.localeCompare(a.date) || a.label.localeCompare(b.label));
+  const byYear: Record<string, number> = {};
+  for (const l of lines) byYear[l.date.slice(0, 4)] = (byYear[l.date.slice(0, 4)] ?? 0) + l.net;
+  return {
+    lines, byYear,
+    gross: lines.reduce((s, l) => s + (l.gross ?? l.net), 0),
+    net: lines.reduce((s, l) => s + l.net, 0),
+    confirmed: lines.filter((l) => l.source !== "estimado").length,
+  };
+}
