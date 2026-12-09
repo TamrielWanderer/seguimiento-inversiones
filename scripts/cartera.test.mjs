@@ -309,3 +309,32 @@ test("dividendos cobrados: lo anotado reemplaza al estimado y la retención se d
   near(l.byYear["2025"], 0);
   assert.equal(l.confirmed, 3);
 });
+
+test("objetivos de reparto: cuánto falta, y cómo repartir plata nueva sin vender", async () => {
+  const { rebalance, alertHit } = await import("../src/calc.ts");
+  const items = [{ key: "A", label: "A", value: 600 }, { key: "B", label: "B", value: 300 }, { key: "C", label: "C", value: 100 }];
+  const r = rebalance(items, { A: 50, B: 30, D: 20 });
+  assert.deepEqual(r.rows.map((x) => x.key), ["A", "B", "C", "D"]);
+  near(r.total, 1000);
+  near(r.targetSum, 100);
+  near(r.rows[0].delta, -100);          // A: sobra
+  near(r.rows[1].delta, 0);
+  assert.equal(r.rows[2].delta, null);  // C: sin objetivo
+  near(r.rows[3].delta, 200);           // D: falta todo
+  near(r.rows[3].pct, 0);
+  // 100 de plata nueva: solo D y B están por debajo de su objetivo sobre 1100 (220 y 30)
+  const n = rebalance(items, { A: 50, B: 30, D: 20 }, 100);
+  near(n.rows[0].buyWithNew, 0);
+  near(n.rows[1].buyWithNew, (100 * 30) / 250);
+  near(n.rows[3].buyWithNew, (100 * 220) / 250);
+  near(n.rows.reduce((s, x) => s + x.buyWithNew, 0), 100);
+  near(n.unassignedNew, 0);
+  // Si la plata alcanza para todos los faltantes, sobra
+  const m = rebalance([{ key: "A", label: "A", value: 100 }], { A: 50 }, 100);
+  near(m.rows[0].buyWithNew, 0);
+  near(m.unassignedNew, 100);
+  assert.equal(alertHit({ id: "1", ticker: "KO", ba: false, op: "gte", price: 70 }, 70), true);
+  assert.equal(alertHit({ id: "1", ticker: "KO", ba: false, op: "gte", price: 70 }, 69.9), false);
+  assert.equal(alertHit({ id: "1", ticker: "KO", ba: true, op: "lte", price: 30000 }, 29000), true);
+  assert.equal(alertHit({ id: "1", ticker: "KO", ba: true, op: "lte", price: 30000 }, null), false);
+});
