@@ -1,5 +1,4 @@
-// Componentes propios que reemplazan a los de "grok/canvas".
-// Misma forma de uso (props) que tenía la página, para no tocar su lógica.
+// Componentes propios de la página: tablas, gráficos, tarjetas y controles.
 import {
   Children,
   createContext,

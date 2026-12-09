@@ -23,7 +23,7 @@ async function realSources() {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 30000);
     try {
-      const r = await fetch(url, { signal: ctrl.signal, headers: { "user-agent": "seguimiento-inversiones/2" } });
+      const r = await fetch(url, { signal: ctrl.signal, headers: { "user-agent": "seguimiento-inversiones/3" } });
       if (!r.ok) throw new Error(`HTTP ${r.status} en ${url}`);
       return await r.json();
     } finally {
