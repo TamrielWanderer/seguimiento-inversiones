@@ -27,7 +27,7 @@ import {
   type Theme,
   type ReactNode,
 } from "./ui";
-import { applySales, realizedBySale, receivedDividends, portfolioHistory, allocation, posKey, divFactor, depositResult, inflationOver, realReturn, compoundInflation, depositInOtherCurrency, xirr, positionFlows, realResultArs, type Flow, type Ccy, type Lot, type Sale, type Extra, type Env, type DivInfo } from "./calc";
+import { applySales, realizedBySale, receivedDividends, portfolioHistory, allocation, posKey, divFactor, depositResult, inflationOver, realReturn, compoundInflation, depositInOtherCurrency, xirr, positionFlows, realResultArs, dividendLedger, type DividendBook, type Flow, type Ccy, type Lot, type Sale, type Extra, type Env, type DivInfo } from "./calc";
 import { interpretHoldings, type HoldingsParse } from "./tenencia";
 import { tr, setLang, readLang, monthShort, LANGS, type Lang } from "./i18n";
 import { DATOS } from "./datos.generado";
@@ -463,6 +463,43 @@ function sanitizeSales(raw: unknown): Sale[] {
   return out;
 }
 
+/** Anotaciones de la cartera que no son operaciones: los dividendos realmente cobrados. */
+type Plan = { div: DividendBook };
+const emptyPlan = (): Plan => ({ div: { tax: 0, paid: {}, manual: [] } });
+const planIsEmpty = (p: Plan): boolean => !p.div.tax && !Object.keys(p.div.paid).length && !p.div.manual.length;
+const isIsoDate = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+
+function sanitizePlan(raw: unknown): Plan {
+  const out = emptyPlan();
+  if (!raw || typeof raw !== "object") return out;
+  const d = (raw as { div?: unknown }).div;
+  if (d && typeof d === "object") {
+    const r = d as { tax?: unknown; paid?: unknown; manual?: unknown };
+    if (typeof r.tax === "number" && r.tax > 0 && r.tax <= 100) out.div.tax = r.tax;
+    if (r.paid && typeof r.paid === "object") {
+      for (const [k, v] of Object.entries(r.paid as Record<string, unknown>)) {
+        if (/^[A-Z0-9.=^-]{1,15}\|\d{4}-\d{2}-\d{2}$/.test(k) && typeof v === "number" && Number.isFinite(v) && v >= 0) out.div.paid[k] = v;
+      }
+    }
+    if (Array.isArray(r.manual)) {
+      const seen = new Set<string>();
+      for (const item of r.manual) {
+        if (!item || typeof item !== "object") continue;
+        const m = item as { id?: unknown; date?: unknown; label?: unknown; usd?: unknown };
+        if (typeof m.id !== "string" || seen.has(m.id) || !isIsoDate(m.date) || typeof m.label !== "string" || !m.label.trim() || !posNum(m.usd)) continue;
+        seen.add(m.id);
+        out.div.manual.push({ id: m.id, date: m.date, label: m.label.trim().slice(0, 40), usd: m.usd });
+      }
+    }
+  }
+  return out;
+}
+
+/** Une dos anotaciones: lo de `a` gana cuando las dos dicen algo del mismo pago. */
+function mergePlan(a: Plan, b: Plan): Plan {
+  return { div: { tax: a.div.tax || b.div.tax, paid: { ...b.div.paid, ...a.div.paid }, manual: mergeById(a.div.manual, b.div.manual) } };
+}
+
 function sanitizeExtras(raw: unknown): Extra[] {
   if (!Array.isArray(raw)) return [];
   const out: Extra[] = [];
@@ -528,13 +565,13 @@ function parkOrphans(ls: { getItem(k: string): string | null; setItem(k: string,
 /** La fecha de una compra guardada; si no tiene una válida, el día en que se cargó. */
 const lotDateOr = (date: unknown, id: string): string => (typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : addedOn(id));
 
-function readPersisted(): { watch: string[]; lots: Lot[]; sales: Sale[]; extras: Extra[]; updatedAt?: string } | null {
+function readPersisted(): { watch: string[]; lots: Lot[]; sales: Sale[]; extras: Extra[]; plan: Plan; updatedAt?: string } | null {
   const ls = getStorage();
   if (!ls) return null;
   try {
     const raw = ls.getItem(storageKey);
     if (!raw) return null;
-    const stored = JSON.parse(raw) as { watch?: unknown; lots?: unknown; sales?: unknown; extras?: unknown; updatedAt?: unknown };
+    const stored = JSON.parse(raw) as { watch?: unknown; lots?: unknown; sales?: unknown; extras?: unknown; plan?: unknown; updatedAt?: unknown };
     const merged = parkOrphans(ls, stored);
     const parsed = { ...stored, watch: Array.isArray(stored.watch) ? merged.watch : stored.watch, lots: merged.lots };
     const watch = Array.isArray(parsed.watch)
@@ -558,21 +595,43 @@ function readPersisted(): { watch: string[]; lots: Lot[]; sales: Sale[]; extras:
           }];
         })
       : [];
-    return { watch, lots, sales: sanitizeSales(stored.sales), extras: sanitizeExtras(stored.extras), updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : undefined };
+    return { watch, lots, sales: sanitizeSales(stored.sales), extras: sanitizeExtras(stored.extras), plan: sanitizePlan(stored.plan), updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : undefined };
   } catch {
     return null;
   }
 }
 
-function writePersisted(watch: string[], lots: Lot[], updatedAt?: string, more?: { sales: Sale[]; extras: Extra[] }): boolean {
+function writePersisted(watch: string[], lots: Lot[], updatedAt?: string, more?: { sales: Sale[]; extras: Extra[]; plan?: Plan }): boolean {
   const ls = getStorage();
   if (!ls) return false;
   try {
-    ls.setItem(storageKey, JSON.stringify({ watch, lots, sales: more?.sales ?? [], extras: more?.extras ?? [], updatedAt }));
+    ls.setItem(storageKey, JSON.stringify({ watch, lots, sales: more?.sales ?? [], extras: more?.extras ?? [], ...(more?.plan && !planIsEmpty(more.plan) ? { plan: more.plan } : {}), updatedAt }));
     return true;
   } catch {
     return false;
   }
+}
+
+/** Cuándo se llevó el último respaldo de cada cartera (archivo, código o QR). */
+const BACKUP_AT_KEY = "tu-cartera-respaldo-v1";
+/** Cuándo se pidió «recordármelo más adelante». */
+const BACKUP_SNOOZE_KEY = "tu-cartera-respaldo-despues-v1";
+function readBackupAt(portfolioId: string, key = BACKUP_AT_KEY): string | null {
+  try {
+    const all = JSON.parse(getStorage()?.getItem(key) ?? "{}") as Record<string, unknown>;
+    const v = all[portfolioId];
+    return typeof v === "string" ? v : null;
+  } catch {
+    return null;
+  }
+}
+function writeBackupAt(portfolioId: string, iso: string, key = BACKUP_AT_KEY): void {
+  try {
+    const ls = getStorage();
+    if (!ls) return;
+    const all = JSON.parse(ls.getItem(key) ?? "{}") as Record<string, unknown>;
+    ls.setItem(key, JSON.stringify({ ...all, [portfolioId]: iso }));
+  } catch { /* sin guardado */ }
 }
 
 function isMainTab(v: string): v is MainTab {
@@ -606,7 +665,7 @@ const APP_NAME = "Tu Cartera Lite";
 const BACKUP_PREFIX = "SI1.";
 const REPO_URL = "https://github.com/TamrielWanderer/seguimiento-inversiones";
 
-type BackupParse = { ok: true; watch: string[]; lots: Lot[]; sales: Sale[]; extras: Extra[] } | { ok: false; error: string };
+type BackupParse = { ok: true; watch: string[]; lots: Lot[]; sales: Sale[]; extras: Extra[]; plan: Plan } | { ok: false; error: string };
 
 function lotKey(lot: Lot): string {
   return `${lot.ticker}|${lot.qty}|${lot.price}|${lot.date}|${lot.ccy}${lot.ced ? "|D" : ""}`;
@@ -678,7 +737,7 @@ function parseBackupObject(parsed: unknown): BackupParse {
   if (watch.length === 0 && lots.length === 0 && extras.length === 0) {
     return { ok: false, error: tr("Esa copia no tiene títulos conocidos de este catálogo ni compras válidas.") };
   }
-  return { ok: true, watch, lots, sales, extras };
+  return { ok: true, watch, lots, sales, extras, plan: sanitizePlan(o.plan ?? o.p) };
 }
 
 function parseBackupJson(text: string): BackupParse {
@@ -703,12 +762,12 @@ function b64ToUtf8(b64: string): string {
   return new TextDecoder().decode(bytes);
 }
 
-function buildBackupJson(watch: string[], lots: Lot[], sales: Sale[] = [], extras: Extra[] = []): string {
-  return JSON.stringify({ v: 1, app: "seguimiento-inversiones", exportedAt: new Date().toISOString(), watch, lots, sales, extras }, null, 2);
+function buildBackupJson(watch: string[], lots: Lot[], sales: Sale[] = [], extras: Extra[] = [], plan: Plan = emptyPlan()): string {
+  return JSON.stringify({ v: 1, app: "seguimiento-inversiones", exportedAt: new Date().toISOString(), watch, lots, sales, extras, ...(planIsEmpty(plan) ? {} : { plan }) }, null, 2);
 }
 
-function buildBackupCode(watch: string[], lots: Lot[], sales: Sale[] = [], extras: Extra[] = []): string {
-  return BACKUP_PREFIX + utf8ToB64(JSON.stringify({ v: 1, w: watch, l: lots, ...(sales.length ? { s: sales } : {}), ...(extras.length ? { e: extras } : {}) }));
+function buildBackupCode(watch: string[], lots: Lot[], sales: Sale[] = [], extras: Extra[] = [], plan: Plan = emptyPlan()): string {
+  return BACKUP_PREFIX + utf8ToB64(JSON.stringify({ v: 1, w: watch, l: lots, ...(sales.length ? { s: sales } : {}), ...(extras.length ? { e: extras } : {}), ...(planIsEmpty(plan) ? {} : { p: plan }) }));
 }
 
 function mergeById<T extends { id: string }>(a: T[], b: T[]): T[] {
@@ -1193,7 +1252,7 @@ function nativeMoney(ccy: Ccy, n: number): string {
 }
 
 
-type Full = { watch: string[]; lots: Lot[]; sales: Sale[]; extras: Extra[] };
+type Full = { watch: string[]; lots: Lot[]; sales: Sale[]; extras: Extra[]; plan: Plan };
 
 /** Calculadora de plazo fijo (TNA, interés simple) y de certificado de depósito (APY, compuesto). */
 function DepositCalculator({ mep, todayIso }: { mep: number; todayIso: string }) {
@@ -1348,8 +1407,8 @@ function QrImage({ text }: { text: string }) {
   );
 }
 
-function QrSyncPanel({ watch, lots, sales, extras, incoming, onIncoming, onOpen }: {
-  watch: string[]; lots: Lot[]; sales: Sale[]; extras: Extra[];
+function QrSyncPanel({ watch, lots, sales, extras, plan, incoming, onIncoming, onOpen, onMade }: {
+  watch: string[]; lots: Lot[]; sales: Sale[]; extras: Extra[]; plan: Plan; onMade: () => void;
   incoming: string | null; onIncoming: (s: string | null) => void; onOpen: (data: Full) => void;
 }) {
   const [out, setOut] = useState<{ url: string | null; packed: string; key: string } | null>(null);
@@ -1363,7 +1422,8 @@ function QrSyncPanel({ watch, lots, sales, extras, incoming, onIncoming, onOpen 
     setErr(""); setMsg(""); setBusy(true);
     try {
       const key = newSyncKey();
-      const packed = await packSync({ v: 1, w: watch, l: lots, ...(sales.length ? { s: sales } : {}), ...(extras.length ? { e: extras } : {}) }, key);
+      const packed = await packSync({ v: 1, w: watch, l: lots, ...(sales.length ? { s: sales } : {}), ...(extras.length ? { e: extras } : {}), ...(planIsEmpty(plan) ? {} : { p: plan }) }, key);
+      onMade();
       const base = syncBaseUrl();
       const url = base ? `${base}#s=${packed}` : null;
       setOut({ url: url && url.length <= QR_MAX_CHARS ? url : null, packed, key });
@@ -1381,7 +1441,7 @@ function QrSyncPanel({ watch, lots, sales, extras, incoming, onIncoming, onOpen 
     try {
       const parsed = parseBackupObject(await unpackSync(incoming, typed));
       if (!parsed.ok) setErr(parsed.error);
-      else { onOpen({ watch: parsed.watch, lots: parsed.lots, sales: parsed.sales, extras: parsed.extras }); onIncoming(null); setTyped(""); }
+      else { onOpen({ watch: parsed.watch, lots: parsed.lots, sales: parsed.sales, extras: parsed.extras, plan: parsed.plan }); onIncoming(null); setTyped(""); }
     } catch {
       setErr(tr("Esa clave no abre este QR. Revisala en el otro dispositivo y probá de nuevo."));
     }
@@ -1431,17 +1491,22 @@ function BackupPanel({
   lots,
   sales,
   extras,
+  plan,
   lastSavedAt,
   mode,
   incoming,
   onIncoming,
   onReplace,
   onMerge,
+  onBackedUp,
 }: {
   watch: string[];
   lots: Lot[];
   sales: Sale[];
   extras: Extra[];
+  plan: Plan;
+  /** Se llama cuando la persona se lleva una copia (archivo, código o QR). */
+  onBackedUp: () => void;
   lastSavedAt: string | null;
   mode: PersistMode;
   incoming: string | null;
@@ -1469,15 +1534,16 @@ function BackupPanel({
 
   const download = () => {
     setErr("");
-    const json = buildBackupJson(watch, lots, sales, extras);
+    const json = buildBackupJson(watch, lots, sales, extras, plan);
     const name = `tu-cartera-lite-${todayIsoBA()}.json`;
     const ok = downloadJsonFile(name, json);
     setPending(null);
     if (ok) {
       setMsg(tr("Se descargó {0}.", name));
+      onBackedUp();
       return;
     }
-    const packed = buildBackupCode(watch, lots, sales, extras);
+    const packed = buildBackupCode(watch, lots, sales, extras, plan);
     setCode(packed);
     setMsg(tr("Este navegador no dejó descargar el archivo. Abrí «Pasar por mensaje» y copiá el código."));
   };
@@ -1496,7 +1562,7 @@ function BackupPanel({
         setMsg("");
         return;
       }
-      offer({ watch: parsed.watch, lots: parsed.lots, sales: parsed.sales, extras: parsed.extras });
+      offer({ watch: parsed.watch, lots: parsed.lots, sales: parsed.sales, extras: parsed.extras, plan: parsed.plan });
     };
     reader.onerror = () => {
       setPending(null);
@@ -1507,13 +1573,14 @@ function BackupPanel({
   };
 
   const copyCode = async () => {
-    const packed = buildBackupCode(watch, lots, sales, extras);
+    const packed = buildBackupCode(watch, lots, sales, extras, plan);
     setCode(packed);
     setPending(null);
     const ok = await copyText(packed);
     setErr("");
     if (ok) {
       setMsg(tr("Código copiado. Pegalo en el otro dispositivo, en este mismo lugar."));
+      onBackedUp();
       return;
     }
     setMsg(tr("No pude copiar al portapapeles. Copiá a mano el código del cuadro."));
@@ -1543,7 +1610,7 @@ function BackupPanel({
       setMsg("");
       return;
     }
-    offer({ watch: parsed.watch, lots: parsed.lots, sales: parsed.sales, extras: parsed.extras });
+    offer({ watch: parsed.watch, lots: parsed.lots, sales: parsed.sales, extras: parsed.extras, plan: parsed.plan });
   };
 
   const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
@@ -1564,7 +1631,7 @@ function BackupPanel({
           <Button label={tr("Recuperar")} onClick={() => { void pasteCode(); }} />
         </div>
       </Section>
-      <QrSyncPanel watch={watch} lots={lots} sales={sales} extras={extras} incoming={incoming} onIncoming={onIncoming} onOpen={(data) => offer(data)} />
+      <QrSyncPanel watch={watch} lots={lots} sales={sales} extras={extras} plan={plan} onMade={onBackedUp} incoming={incoming} onIncoming={onIncoming} onOpen={(data) => offer(data)} />
       {pending ? (
         <Callout tone="warning" lead={tr("El respaldo trae {0} y {1}.", n(pending.watch.length, tr("título"), tr("títulos")), n(pending.lots.length, tr("compra"), tr("compras")))}>
           {tr("Reemplazar deja solo lo del respaldo. Combinar suma lo que falte, sin duplicar.")}
@@ -2333,40 +2400,59 @@ function xmlEscape(s: string): string {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-function buildTemplateXlsx(): Uint8Array {
-  const headers = ["Acción", "Mercado/Moneda", "Cantidad", "Precio de compra", "Fecha de compra"];
-  const examples = [
-    ["PBR", "USD", "10", "17,30", "16/11/2026"],
-    ["BHP.AX", "AUD", "5", "55,37", "16/11/2026"],
-  ];
-  function inlineRow(rIdx: number, cells: string[]): string {
-    const parts: string[] = [];
-    cells.forEach((val, i) => {
-      const ref = String.fromCharCode(65 + i) + rIdx;
-      parts.push("<c r=\"" + ref + "\" t=\"inlineStr\"><is><t>" + xmlEscape(val) + "</t></is></c>");
-    });
-    return "<row r=\"" + rIdx + "\">" + parts.join("") + "</row>";
-  }
-  const sheet = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
+type XCell = string | number | null;
+
+/** Arma un .xlsx sin comprimir con una hoja por elemento. Los números van como números y el resto como texto. */
+function buildXlsx(sheets: { name: string; rows: XCell[][] }[]): Uint8Array {
+  const head = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
+  const colRef = (i: number): string => (i < 26 ? "" : String.fromCharCode(64 + Math.floor(i / 26))) + String.fromCharCode(65 + (i % 26));
+  const sheetXml = (rows: XCell[][]): string => head +
     "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>" +
-    inlineRow(1, headers) + inlineRow(2, examples[0]) + inlineRow(3, examples[1]) +
+    rows.map((cells, r) => "<row r=\"" + (r + 1) + "\">" + cells.map((val, c) => {
+      const ref = colRef(c) + (r + 1);
+      if (val == null || val === "") return "";
+      if (typeof val === "number") return Number.isFinite(val) ? "<c r=\"" + ref + "\"><v>" + val + "</v></c>" : "";
+      return "<c r=\"" + ref + "\" t=\"inlineStr\"><is><t xml:space=\"preserve\">" + xmlEscape(val) + "</t></is></c>";
+    }).join("") + "</row>").join("") +
     "</sheetData></worksheet>";
-  const workbook = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
-    "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Compras\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>";
-  const rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
+  // Nombre de hoja: hasta 31 caracteres y sin los que Excel no acepta.
+  const safeName = (n: string): string => xmlEscape(n.replace(/[\\/?*:[\]]/g, " ").slice(0, 31) || "Hoja");
+  const workbook = head +
+    "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>" +
+    sheets.map((s, i) => "<sheet name=\"" + safeName(s.name) + "\" sheetId=\"" + (i + 1) + "\" r:id=\"rId" + (i + 1) + "\"/>").join("") + "</sheets></workbook>";
+  const rels = head +
     "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>";
-  const wbRels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
-    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>";
-  const types = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
-    "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>";
+  const wbRels = head +
+    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
+    sheets.map((_s, i) => "<Relationship Id=\"rId" + (i + 1) + "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet" + (i + 1) + ".xml\"/>").join("") + "</Relationships>";
+  const types = head +
+    "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>" +
+    sheets.map((_s, i) => "<Override PartName=\"/xl/worksheets/sheet" + (i + 1) + ".xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>").join("") + "</Types>";
   const enc = new TextEncoder();
   return zipStore([
     { name: "[Content_Types].xml", data: enc.encode(types) },
     { name: "_rels/.rels", data: enc.encode(rels) },
     { name: "xl/workbook.xml", data: enc.encode(workbook) },
     { name: "xl/_rels/workbook.xml.rels", data: enc.encode(wbRels) },
-    { name: "xl/worksheets/sheet1.xml", data: enc.encode(sheet) },
+    ...sheets.map((s, i) => ({ name: "xl/worksheets/sheet" + (i + 1) + ".xml", data: enc.encode(sheetXml(s.rows)) })),
   ]);
+}
+
+function buildTemplateXlsx(): Uint8Array {
+  return buildXlsx([{ name: "Compras", rows: [
+    ["Acción", "Mercado/Moneda", "Cantidad", "Precio de compra", "Fecha de compra"],
+    ["PBR", "USD", "10", "17,30", "16/11/2026"],
+    ["BHP.AX", "AUD", "5", "55,37", "16/11/2026"],
+  ] }]);
+}
+
+/** Texto CSV (con BOM, para que Excel lea bien los acentos). Los números van con coma decimal. */
+function buildCsv(rows: XCell[][]): Uint8Array {
+  const cell = (v: XCell): string => {
+    const t = v == null ? "" : typeof v === "number" ? String(v).replace(".", ",") : v;
+    return /[",;\n\r]/.test(t) ? "\"" + t.replace(/"/g, "\"\"") + "\"" : t;
+  };
+  return new TextEncoder().encode(String.fromCharCode(65279) + rows.map((r) => r.map(cell).join(",")).join("\r\n") + "\r\n");
 }
 
 function buildTemplateCsv(): Uint8Array {
@@ -2750,6 +2836,9 @@ export default function InversionesPage() {
   const [lots, setLots] = useState<Lot[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
   const [extras, setExtras] = useState<Extra[]>([]);
+  const [plan, setPlan] = useState<Plan>(emptyPlan);
+  const [backupAt, setBackupAt] = useState<string | null>(null);
+  const [backupSnooze, setBackupSnooze] = useState<string | null>(null);
   const [pf, setPf] = useState<{ active: string; list: PortfolioRef[] }>({ active: MAIN_PORTFOLIO.id, list: [MAIN_PORTFOLIO] });
   const [pfEdit, setPfEdit] = useState<{ mode: "new" | "rename"; name: string } | null>(null);
   const [mode, setMode] = useState<PersistMode>("loading");
@@ -2776,6 +2865,15 @@ export default function InversionesPage() {
   const [sDate, setSDate] = useState("");
   const [sFee, setSFee] = useState("");
   const [sellError, setSellError] = useState("");
+  // Dividendos cobrados
+  const [divEdit, setDivEdit] = useState<string | null>(null);
+  const [divNet, setDivNet] = useState("");
+  const [divErr, setDivErr] = useState("");
+  const [taxStr, setTaxStr] = useState("");
+  const [mOpen, setMOpen] = useState(false);
+  const [mDate, setMDate] = useState("");
+  const [mLabel, setMLabel] = useState("");
+  const [mUsd, setMUsd] = useState("");
   // Otros activos
   const [xOpen, setXOpen] = useState(false);
   const [xId, setXId] = useState<string | null>(null);
@@ -2855,12 +2953,15 @@ export default function InversionesPage() {
       setLots(incoming.lots);
       setSales(incoming.sales ?? []);
       setExtras(incoming.extras ?? []);
+      setPlan(incoming.plan);
       if (incoming.watch[0]) setChartSym(incoming.watch[0]);
       if (incoming.updatedAt) setLastSavedAt(incoming.updatedAt);
     }
     const ok = incoming
-      ? writePersisted(incoming.watch, incoming.lots, incoming.updatedAt, { sales: incoming.sales ?? [], extras: incoming.extras ?? [] })
+      ? writePersisted(incoming.watch, incoming.lots, incoming.updatedAt, { sales: incoming.sales ?? [], extras: incoming.extras ?? [], plan: incoming.plan })
       : writePersisted(DEFAULT_WATCH, []);
+    setBackupAt(readBackupAt(ports.active));
+    setBackupSnooze(readBackupAt(ports.active, BACKUP_SNOOZE_KEY));
     setMode(ok ? "local" : "memory");
     // Si la página se abrió desde un QR, la cartera cifrada viene después del # (no viaja al servidor).
     let fromQr: string | null = null;
@@ -2879,12 +2980,12 @@ export default function InversionesPage() {
       return;
     }
     const updatedAt = new Date().toISOString();
-    const ok = writePersisted(watch, lots, updatedAt, { sales, extras });
+    const ok = writePersisted(watch, lots, updatedAt, { sales, extras, plan });
     if (ok) {
       setLastSavedAt(updatedAt);
     }
     setMode(ok ? "local" : "memory");
-  }, [watch, lots, sales, extras]);
+  }, [watch, lots, sales, extras, plan]);
 
   useEffect(() => {
     if (skipTabWrite.current) {
@@ -2894,11 +2995,13 @@ export default function InversionesPage() {
     writeTab(tab);
   }, [tab]);
 
+  const markBackedUp = () => { const now = new Date().toISOString(); writeBackupAt(pf.active, now); setBackupAt(now); };
+
   // ── Carteras ───────────────────────────────────────────────────────────────
   const resetForms = () => {
     setEditingId(null); setSellKey(null); setXOpen(false); setXId(null); setFormError(""); setSellError(""); setXError(""); setConfirmClear(false);
   };
-  const loadPortfolio = (id: string, list: PortfolioRef[], seed?: { lots: Lot[]; sales: Sale[]; extras: Extra[] }) => {
+  const loadPortfolio = (id: string, list: PortfolioRef[], seed?: { lots: Lot[]; sales: Sale[]; extras: Extra[]; plan?: Plan }) => {
     storageKey = keyOfPortfolio(id);
     const st = seed ? null : readPersisted();
     const nextLots = seed?.lots ?? st?.lots ?? [];
@@ -2906,6 +3009,9 @@ export default function InversionesPage() {
     setLots([...nextLots]);
     setSales([...(seed?.sales ?? st?.sales ?? [])]);
     setExtras([...(seed?.extras ?? st?.extras ?? [])]);
+    setPlan(seed?.plan ?? st?.plan ?? emptyPlan());
+    setBackupAt(readBackupAt(id));
+    setBackupSnooze(readBackupAt(id, BACKUP_SNOOZE_KEY));
     setLastSavedAt(st?.updatedAt ?? null);
     setPf({ active: id, list });
     writePortfolios(id, list);
@@ -3123,6 +3229,93 @@ export default function InversionesPage() {
     setSellKey(null);
   };
 
+  // ── Dividendos cobrados ────────────────────────────────────────────────────
+  const ledger = useMemo(() => dividendLedger(computed.received.paidItems, plan.div), [computed, plan]);
+  const numIn = (n: number) => String(Math.round(n * 100) / 100).replace(".", ",");
+  useEffect(() => {
+    // La retención guardada manda cuando cambia de cartera o llega un respaldo.
+    const typed = taxStr.trim() ? parseNum(taxStr, "ARS") : 0;
+    if (typed !== plan.div.tax) setTaxStr(plan.div.tax ? numIn(plan.div.tax) : "");
+  }, [plan.div.tax]);
+  const changeTax = (v: string) => {
+    setTaxStr(v);
+    const n = v.trim() ? parseNum(v, "ARS") : 0;
+    if (n !== null && n >= 0 && n <= 100) setPlan((p) => ({ ...p, div: { ...p.div, tax: n } }));
+  };
+  const divLine = divEdit ? ledger.lines.find((l) => l.key === divEdit) ?? null : null;
+  const startDivEdit = (key: string, net: number) => { setDivEdit(key); setDivNet(numIn(net)); setDivErr(""); setMOpen(false); };
+  const setDivPaid = (key: string, usd: number | null) => {
+    setPlan((p) => {
+      const paid = { ...p.div.paid };
+      if (usd === null) delete paid[key]; else paid[key] = usd;
+      return { ...p, div: { ...p.div, paid } };
+    });
+    setDivEdit(null);
+  };
+  const saveDivEdit = () => {
+    if (!divLine) return;
+    const n = parseNum(divNet, "USD");
+    if (n === null || n < 0) { setDivErr(tr("Escribí lo que cobraste en dólares (por ejemplo 12,50).")); return; }
+    setDivPaid(divLine.key, n);
+  };
+  const saveManualDiv = () => {
+    const date = parseDate(mDate);
+    const usd = parseNum(mUsd, "USD");
+    if (!mLabel.trim()) { setDivErr(tr("Poné de qué título o activo fue el cobro.")); return; }
+    if (!date) { setDivErr(tr("Escribí la fecha del cobro como DD/MM/AAAA.")); return; }
+    if (usd === null || !(usd > 0)) { setDivErr(tr("Escribí lo que cobraste en dólares (por ejemplo 12,50).")); return; }
+    setPlan((p) => ({ ...p, div: { ...p.div, manual: [...p.div.manual, { id: newId(), date, label: mLabel.trim().slice(0, 40), usd }] } }));
+    setMOpen(false); setMDate(""); setMLabel(""); setMUsd(""); setDivErr("");
+  };
+  const removeManualDiv = (key: string) => setPlan((p) => ({ ...p, div: { ...p.div, manual: p.div.manual.filter((m) => `m|${m.id}` !== key) } }));
+  const divsNoted = ledger.confirmed > 0 || plan.div.tax > 0;
+
+  // ── Exportar a Excel ───────────────────────────────────────────────────────
+  const [exportMsg, setExportMsg] = useState("");
+  const marketText = (x: { ccy: Ccy }) => x.ccy;
+  // La primera hoja usa los mismos encabezados que la plantilla, así el archivo se puede volver a importar.
+  const purchaseRows = (): XCell[][] => [
+    ["Acción", "Mercado/Moneda", "Cantidad", "Precio de compra", "Fecha de compra", "Comisión", "Dólar de ese día", "CEDEAR en dólares"],
+    ...[...lots].sort((a, b) => a.date.localeCompare(b.date) || a.ticker.localeCompare(b.ticker)).map((l): XCell[] => [l.ticker, marketText(l), l.qty, l.price, l.date ? formatDate(l.date) : "", l.fee ?? null, l.fx ?? null, l.ced ? "sí" : ""]),
+  ];
+  const exportXlsx = () => {
+    const r2 = (n: number) => Math.round(n * 100) / 100;
+    const realizedById = new Map(computed.realized.map((r) => [r.sale.id, r]));
+    const data = buildXlsx([
+      { name: "Compras", rows: purchaseRows() },
+      { name: tr("Ventas"), rows: [
+        [tr("Título"), tr("Mercado/Moneda"), tr("Cantidad"), tr("Precio de venta"), tr("Fecha de la venta"), tr("Comisión"), tr("Costo (USD)"), tr("Cobrado (USD)"), tr("Resultado (USD)")],
+        ...[...sales].sort((a, b) => a.date.localeCompare(b.date)).map((s): XCell[] => { const r = realizedById.get(s.id); return [s.ticker, marketText(s), s.qty, s.price, s.date ? formatDate(s.date) : "", s.fee ?? null, r ? r2(r.costUsd) : null, r ? r2(r.proceedsUsd) : null, r ? r2(r.pnlUsd) : null]; }),
+      ] },
+      { name: tr("Posiciones"), rows: [
+        [tr("Título"), tr("Mercado"), tr("Cantidad"), tr("Costo (USD)"), tr("Valor (USD)"), tr("Resultado (USD)"), tr("% en dólares"), tr("% en pesos"), tr("TIR anual")],
+        ...computed.positions.map((p): XCell[] => [p.ticker, p.market, p.qty, r2(p.costUsd), p.ok ? r2(p.valueUsd) : null, p.ok ? r2(p.pnlUsd) : null, p.ok ? r2(p.pctUsd) : null, p.ok ? r2(p.pctArs) : null, p.ok && p.tir != null ? r2(p.tir) : null]),
+      ] },
+      { name: tr("Otros activos"), rows: [
+        [tr("Nombre"), tr("Tipo"), tr("Moneda"), tr("Fecha"), tr("Lo que pusiste"), tr("Lo que vale hoy")],
+        ...extras.map((x): XCell[] => [x.name, tr(x.kind), x.ccy, x.date ? formatDate(x.date) : "", x.cost, x.value]),
+      ] },
+      { name: tr("Dividendos"), rows: [
+        [tr("Fecha ex"), tr("Título"), tr("Estimado bruto"), tr("Cobrado neto"), tr("Origen")],
+        ...ledger.lines.map((l): XCell[] => [formatDate(l.date), l.label, l.gross != null ? r2(l.gross) : null, r2(l.net), l.source === "confirmado" ? tr("Anotado por vos") : l.source === "manual" ? tr("Cargado a mano") : tr("Estimado")]),
+      ] },
+    ]);
+    const name = `tu-cartera-lite-${todayIsoBA()}.xlsx`;
+    setExportMsg(downloadBytes(name, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data) ? tr("Se descargó {0}.", name) : tr("Este navegador no dejó descargar el archivo."));
+  };
+  const exportCsv = () => {
+    const name = `compras-${todayIsoBA()}.csv`;
+    setExportMsg(downloadBytes(name, "text/csv;charset=utf-8", buildCsv(purchaseRows())) ? tr("Se descargó {0}.", name) : tr("Este navegador no dejó descargar el archivo."));
+  };
+
+  // ── Recordatorio de respaldo ───────────────────────────────────────────────
+  const BACKUP_EVERY_DAYS = 30;
+  const backupRef = [backupAt, backupSnooze].filter((x): x is string => Boolean(x)).sort().pop() ?? null;
+  const backupDays = backupAt ? Math.floor((Date.now() - Date.parse(backupAt)) / 86400000) : null;
+  const backupDue = mode === "local" && pf.active !== "ejemplo" && (lots.length > 0 || extras.length > 0)
+    && (backupRef === null || ((Date.now() - Date.parse(backupRef)) / 86400000 >= BACKUP_EVERY_DAYS && (lastSavedAt ?? "") > (backupAt ?? "")));
+  const snoozeBackup = () => { const now = new Date().toISOString(); writeBackupAt(pf.active, now, BACKUP_SNOOZE_KEY); setBackupSnooze(now); };
+
   // ── Otros activos ──────────────────────────────────────────────────────────
   const openExtra = (x?: Extra) => {
     const num = (n: number) => String(n).replace(".", ",");
@@ -3240,7 +3433,7 @@ export default function InversionesPage() {
     return { label: monthShort(Number(k.slice(5, 7)) - 1), value: Math.round(v * 100) / 100, display: formatDec(v, v >= 100 ? 0 : 2) };
   });
   const monthTotal = monthPoints.reduce((s, p) => s + p.value, 0);
-  const receivedYears = Object.entries(computed.received.byYear).sort((a, b) => a[0].localeCompare(b[0]));
+  const receivedYears = Object.entries(ledger.byYear).sort((a, b) => a[0].localeCompare(b[0]));
 
   const baOfForm = BA[lotTicker];
   const curLabel = (c: Ccy) => (c === "ARS" ? "ARS" : c === "AUD" ? "A$" : "USD");
@@ -3348,7 +3541,7 @@ export default function InversionesPage() {
               {computed.tir != null ? <div><dt>{tr("Rendimiento anual (TIR)")}</dt><dd className={sgn(computed.tir)}>{PCT(computed.tir)}<small>{tr("en dólares, por año")}</small></dd></div> : null}
               {computed.realArs ? <div><dt>{tr("En pesos, contra la inflación")}</dt><dd className={sgn(computed.realArs.pct)}>{PCT(computed.realArs.pct)}<small>{tr("inflación a superar: {0}", YLD(computed.realArs.inflationPct, 1))}{computed.realArs.estimated ? "*" : ""}</small></dd></div> : null}
               {sales.length ? <div><dt>{tr("Ya vendido")}</dt><dd className={sgn(computed.realizedUsd)}>{MONEY(computed.realizedUsd)}<small>{tr("resultado de ")}{sales.length === 1 ? tr("1 venta") : tr("{0} ventas", sales.length)}</small></dd></div> : null}
-              <div><dt>{tr("Dividendos cobrados")}</dt><dd>{MONEY(computed.received.total)}<small>{computed.received.pending > 0 ? tr("estimado · {0} por cobrar", MONEY(computed.received.pending)) : tr("estimado")}</small></dd></div>
+              <div><dt>{tr("Dividendos cobrados")}</dt><dd>{MONEY(ledger.net)}<small>{[divsNoted ? tr("neto, según lo que anotaste") : tr("estimado"), computed.received.pending > 0 ? tr("{0} por cobrar", MONEY(computed.received.pending)) : ""].filter(Boolean).join(" · ")}</small></dd></div>
             </dl>
           </div>
         ) : (
@@ -3374,6 +3567,15 @@ export default function InversionesPage() {
               </div>
             ))}
           </div>
+        ) : null}
+        {backupDue ? (
+          <Callout tone="warning" lead={backupDays != null ? tr("Hace {0} días que no guardás un respaldo y la cartera cambió.", backupDays) : tr("Todavía no guardaste un respaldo de esta cartera.")}>
+            {tr("Tus compras viven solo en este navegador: si se borran sus datos o cambiás de dispositivo, se pierden.")}
+            <div className="inv-row">
+              <Button label={tr("Guardar un respaldo ahora")} variant="primary" onClick={() => setTab("datos")} />
+              <Button label={tr("Recordármelo en un mes")} onClick={snoozeBackup} />
+            </div>
+          </Callout>
         ) : null}
         {warnings.length ? <Callout tone="warning" lead={tr("Cartera concentrada.")}>{warnings.join(" ")}</Callout> : null}
         {computed.unmatched.length ? <Callout tone="danger">{tr("Hay ventas cargadas por más cantidad de la que compraste. Revisá la tabla de ventas.")}</Callout> : null}
@@ -3550,7 +3752,7 @@ export default function InversionesPage() {
           confirmClear ? (
             <div className="inv-row">
               <span>{tr("¿Borrar todas las compras, ventas y otros activos de ")}{pfName}?</span>
-              <Button label={tr("Sí, borrar todo")} variant="primary" onClick={() => { setLots([]); setSales([]); setExtras([]); resetForms(); }} />
+              <Button label={tr("Sí, borrar todo")} variant="primary" onClick={() => { setLots([]); setSales([]); setExtras([]); setPlan(emptyPlan()); resetForms(); }} />
               <Button label={tr("Cancelar")} onClick={() => setConfirmClear(false)} />
             </div>
           ) : <Button label={tr("Vaciar esta cartera")} onClick={() => setConfirmClear(true)} />
@@ -3598,7 +3800,7 @@ export default function InversionesPage() {
       <>
         {hasPort ? (
           <Metrics metrics={[
-            { value: MONEY(computed.received.total), label: tr("Ya cobraste (estimado)"), detail: receivedYears.length ? receivedYears.map(([y, v]) => `${y}: ${MONEY(v)}`).join(" · ") : tr("Según tus fechas de compra") },
+            { value: MONEY(ledger.net), label: divsNoted ? tr("Ya cobraste (neto)") : tr("Ya cobraste (estimado)"), detail: receivedYears.length ? receivedYears.map(([y, v]) => `${y}: ${MONEY(v)}`).join(" · ") : tr("Según tus fechas de compra") },
             { value: MONEY(computed.ttmInc), label: tr("Cobrarías en un año"), detail: tr("Con lo que tenés hoy") },
             { value: computed.costUsd ? YLD((computed.ttmInc / computed.costUsd) * 100) : "—", label: tr("Rendimiento sobre tu costo"), detail: computed.valueUsd ? tr("{0} sobre el valor de hoy", YLD((computed.ttmInc / computed.valueUsd) * 100)) : "" },
           ]} />
@@ -3614,16 +3816,62 @@ export default function InversionesPage() {
           </Callout>
         ) : null}
         {hasPort ? (
-          <Section heading={tr("Dividendos cobrados")} caption={tr("Cada pago que te correspondió desde tus fechas de compra y que ya se pagó. Estimado, en dólares y antes de impuestos.")}>
-            {computed.received.paidItems.length === 0 ? (
+          <Section heading={tr("Dividendos cobrados")} caption={tr("Cada pago que te correspondió desde tus fechas de compra y que ya se pagó, en dólares. La página estima el bruto; vos podés anotar lo que de verdad te acreditaron.")}>
+            <div className="inv-inline-grid">
+              <Input label={tr("Retención sobre los estimados (%)")} value={taxStr} onChange={changeTax} placeholder="0" />
+            </div>
+            <p className="inv-hint">{tr("Lo que el broker descuenta antes de acreditarte (impuestos del país de origen y gastos). En acciones de Estados Unidos suele ser 30 %. Se aplica a los pagos que no anotaste a mano.")}</p>
+            {ledger.lines.length === 0 ? (
               <p className="inv-hint">{tr("Todavía no cobraste dividendos: ninguno de tus títulos pagó después de tus fechas de compra.")}</p>
             ) : (
               <Table
-                columns={[tr("Fecha ex"), tr("Título"), tr("Por acción"), tr("Cobrado")]}
-                align={["start", "start", "end", "end"]}
-                rows={computed.received.paidItems.map((x) => [fmtIso(x.ex), x.ticker, quotePx(x.ticker, x.perShare), MONEY(x.usd)])}
-                footer={[tr("Total"), "", "", MONEY(computed.received.total)]}
+                columns={[tr("Fecha ex"), tr("Título"), tr("Por acción"), tr("Estimado bruto"), tr("Cobrado neto"), ""]}
+                align={["start", "start", "end", "end", "end", "end"]}
+                rows={ledger.lines.map((l) => [
+                  fmtIso(l.date), l.label,
+                  l.perShare != null ? quotePx(l.label, l.perShare) : "—",
+                  l.gross != null ? MONEY(l.gross) : "—",
+                  l.source === "estimado" ? MONEY(l.net) : { text: `${MONEY(l.net)} ✓`, tone: "success" as const },
+                  l.source === "manual"
+                    ? <Button label={tr("Quitar")} onClick={() => removeManualDiv(l.key)} />
+                    : <Button label={l.source === "confirmado" ? tr("Cambiar") : tr("Anotar")} onClick={() => startDivEdit(l.key, l.net)} />,
+                ])}
+                footer={[tr("Total"), "", "", MONEY(ledger.gross), MONEY(ledger.net), ""]}
               />
+            )}
+            {divLine ? (
+              <div className="inv-inline">
+                <h3>{tr("Lo que cobraste de {0} ({1})", divLine.label, fmtIso(divLine.date))}</h3>
+                <div className="inv-inline-grid">
+                  <Input label={tr("Cobrado neto (USD)")} value={divNet} onChange={setDivNet} placeholder={divLine.gross != null ? numIn(divLine.gross) : "0"} />
+                </div>
+                <div className="inv-row">
+                  <Button label={tr("Guardar")} variant="primary" onClick={saveDivEdit} />
+                  <Button label={tr("No lo cobré")} onClick={() => setDivPaid(divLine.key, 0)} />
+                  {divLine.source === "confirmado" ? <Button label={tr("Volver al estimado")} onClick={() => setDivPaid(divLine.key, null)} /> : null}
+                  <Button label={tr("Cancelar")} onClick={() => setDivEdit(null)} />
+                </div>
+                {divErr ? <Callout tone="danger">{divErr}</Callout> : null}
+              </div>
+            ) : null}
+            {mOpen ? (
+              <div className="inv-inline">
+                <h3>{tr("Agregar un cobro")}</h3>
+                <div className="inv-inline-grid">
+                  <Input label={tr("Título o activo")} value={mLabel} onChange={setMLabel} placeholder="MOLA" />
+                  <Input label={tr("Fecha del cobro")} value={mDate} onChange={setMDate} placeholder="DD/MM/AAAA" />
+                  <Input label={tr("Cobrado neto (USD)")} value={mUsd} onChange={setMUsd} placeholder="12,50" />
+                </div>
+                <div className="inv-row">
+                  <Button label={tr("Guardar")} variant="primary" onClick={saveManualDiv} />
+                  <Button label={tr("Cancelar")} onClick={() => { setMOpen(false); setDivErr(""); }} />
+                </div>
+                {divErr ? <Callout tone="danger">{divErr}</Callout> : null}
+              </div>
+            ) : (
+              <div className="inv-row">
+                <Button label={tr("+ Agregar un cobro que no está en la lista")} onClick={() => { setMOpen(true); setDivEdit(null); setDivErr(""); }} />
+              </div>
             )}
           </Section>
         ) : null}
@@ -3760,22 +4008,35 @@ export default function InversionesPage() {
           onAppend={(incoming, xs) => { setLots((prev) => appendLots(prev, incoming)); if (xs) setExtras((prev) => mergeExtrasByName(prev, xs)); setWatch((w) => ensureWatch(w, incoming)); }}
           onReplace={(incoming, xs) => { setLots(incoming); setSales([]); if (xs) setExtras(xs); setWatch((w) => ensureWatch(w, incoming)); }}
         />
+        {hasPort ? (
+          <Section heading={tr("Exportar a Excel")} caption={tr("Para mirar tu cartera en una planilla o pasársela a tu contador. No reemplaza al respaldo: para recuperar todo en otro dispositivo usá «Descargar respaldo».")}>
+            <div className="inv-row">
+              <Button label={tr("Descargar Excel (.xlsx)")} variant="primary" onClick={exportXlsx} />
+              <Button label={tr("Descargar las compras en CSV")} onClick={exportCsv} />
+            </div>
+            <p className="inv-hint">{tr("El Excel trae una hoja por cada cosa: compras, ventas, posiciones, otros activos y dividendos. La hoja de compras tiene el formato de la plantilla, así que se puede volver a importar.")}</p>
+            {exportMsg ? <Callout tone="info">{exportMsg}</Callout> : null}
+          </Section>
+        ) : null}
         <BackupPanel
           watch={watch}
           lots={lots}
           sales={sales}
           extras={extras}
+          plan={plan}
+          onBackedUp={markBackedUp}
           lastSavedAt={lastSavedAt}
           mode={mode}
           incoming={syncIn}
           onIncoming={setSyncIn}
-          onReplace={(data) => { setWatch(data.watch); setLots(data.lots); setSales(data.sales); setExtras(data.extras); }}
+          onReplace={(data) => { setWatch(data.watch); setLots(data.lots); setSales(data.sales); setExtras(data.extras); setPlan(data.plan); }}
           onMerge={(data) => {
             const m = mergeBackup({ watch, lots }, data);
             setWatch(m.watch);
             setLots(m.lots);
             setSales(mergeById(sales, data.sales));
             setExtras(mergeById(extras, data.extras));
+            setPlan(mergePlan(plan, data.plan));
           }}
         />
         <p className="inv-hint">{tr("El respaldo y la importación trabajan sobre la cartera que tenés abierta: ")}{pfName}.</p>

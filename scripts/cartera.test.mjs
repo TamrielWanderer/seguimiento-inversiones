@@ -293,3 +293,19 @@ test("resultado real en pesos: el costo se ajusta por la inflación desde cada c
   near(real.inflationPct, 21);
   assert.equal(realResultArs([{ date: "2020-01-01", costArs: 1000 }], 1331, serie, "2026-03-01"), null);
 });
+
+test("dividendos cobrados: lo anotado reemplaza al estimado y la retención se descuenta del resto", async () => {
+  const { dividendLedger, dividendKey } = await import("../src/calc.ts");
+  const paid = [{ ticker: "KO", ex: "2026-03-10", perShare: 0.5, usd: 100 }, { ticker: "MCD", ex: "2026-06-01", perShare: 1.9, usd: 50 }, { ticker: "PBR", ex: "2025-12-01", perShare: 0.3, usd: 20 }];
+  const sinNada = dividendLedger(paid, { tax: 0, paid: {}, manual: [] });
+  near(sinNada.net, 170);
+  assert.equal(sinNada.confirmed, 0);
+  const book = { tax: 30, paid: { [dividendKey("KO", "2026-03-10")]: 65.5, [dividendKey("PBR", "2025-12-01")]: 0 }, manual: [{ id: "x", date: "2026-07-15", label: "MOLA", usd: 12 }] };
+  const l = dividendLedger(paid, book);
+  assert.deepEqual(l.lines.map((x) => [x.label, x.source]), [["MOLA", "manual"], ["MCD", "estimado"], ["KO", "confirmado"], ["PBR", "confirmado"]]);
+  near(l.net, 12 + 35 + 65.5 + 0);
+  near(l.gross, 12 + 50 + 100 + 20);
+  near(l.byYear["2026"], 112.5);
+  near(l.byYear["2025"], 0);
+  assert.equal(l.confirmed, 3);
+});
