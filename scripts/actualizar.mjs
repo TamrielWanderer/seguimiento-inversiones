@@ -6,10 +6,10 @@
 //
 // Si un título falla, se conserva su último dato (con su fecha) y se anota en "errors".
 import fs from "node:fs";
+import { actualizarLicitaciones } from "./licitaciones.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { armar, FILES, readJson } from "./armar.mjs";
-import { actualizarLicitaciones } from "./licitaciones.mjs";
 import { quoteFromChart, dividendsFromChart, applyCalendarEvents, indexFromChart, fxFromDolarApi, mepHistory, inflationSeries, bankRates, extendedFromQuote, isoInTz, newsFromSearch, newsKeywords, baQuoteFromChart, isAmbiguousTicker, weekAxis, weeklySeries, mergeDivHist, impliedRatio, bondPanel } from "./calculos.mjs";
 
 const DAY = 86400000;

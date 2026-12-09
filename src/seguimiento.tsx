@@ -2942,15 +2942,15 @@ export default function InversionesPage() {
   const [alOp, setAlOp] = useState<"gte" | "lte">("gte");
   const [alPrice, setAlPrice] = useState("");
   const [alErr, setAlErr] = useState("");
-  // Licitaciones del Tesoro
-  const [tendersSeen, setTendersSeen] = useState<string[]>(readTendersSeen);
-  const [tenderMsg, setTenderMsg] = useState("");
   // Resumen anual
   const [taxYear, setTaxYear] = useState("");
   const [taxMsg, setTaxMsg] = useState("");
   // Otros activos
   const [xOpen, setXOpen] = useState(false);
   const [xSym, setXSym] = useState("");
+  // Licitaciones del Tesoro
+  const [tendersSeen, setTendersSeen] = useState<string[]>(readTendersSeen);
+  const [tenderMsg, setTenderMsg] = useState("");
   const [xQty, setXQty] = useState("");
   const [xId, setXId] = useState<string | null>(null);
   const [xName, setXName] = useState("");
