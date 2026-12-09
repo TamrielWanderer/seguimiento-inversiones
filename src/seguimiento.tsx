@@ -27,7 +27,7 @@ import {
   type Theme,
   type ReactNode,
 } from "./ui";
-import { applySales, realizedBySale, receivedDividends, portfolioHistory, allocation, posKey, divFactor, depositResult, inflationOver, realReturn, compoundInflation, depositInOtherCurrency, xirr, positionFlows, realResultArs, dividendLedger, type DividendBook, type Flow, type Ccy, type Lot, type Sale, type Extra, type Env, type DivInfo } from "./calc";
+import { applySales, realizedBySale, receivedDividends, portfolioHistory, allocation, posKey, divFactor, depositResult, inflationOver, realReturn, compoundInflation, depositInOtherCurrency, xirr, positionFlows, realResultArs, dividendLedger, rebalance, alertHit, type PriceAlert, type DividendBook, type Flow, type Ccy, type Lot, type Sale, type Extra, type Env, type DivInfo } from "./calc";
 import { interpretHoldings, type HoldingsParse } from "./tenencia";
 import { tr, setLang, readLang, monthShort, LANGS, type Lang } from "./i18n";
 import { DATOS } from "./datos.generado";
@@ -463,10 +463,14 @@ function sanitizeSales(raw: unknown): Sale[] {
   return out;
 }
 
-/** Anotaciones de la cartera que no son operaciones: los dividendos realmente cobrados. */
-type Plan = { div: DividendBook };
-const emptyPlan = (): Plan => ({ div: { tax: 0, paid: {}, manual: [] } });
-const planIsEmpty = (p: Plan): boolean => !p.div.tax && !Object.keys(p.div.paid).length && !p.div.manual.length;
+/**
+ * Anotaciones de la cartera que no son operaciones: los dividendos realmente cobrados, los
+ * objetivos de reparto (% por ticker; OTHERS_KEY para los otros activos) y las alertas de precio.
+ */
+type Plan = { div: DividendBook; targets: Record<string, number>; alerts: PriceAlert[] };
+const OTHERS_KEY = "*otros";
+const emptyPlan = (): Plan => ({ div: { tax: 0, paid: {}, manual: [] }, targets: {}, alerts: [] });
+const planIsEmpty = (p: Plan): boolean => !p.div.tax && !Object.keys(p.div.paid).length && !p.div.manual.length && !Object.keys(p.targets).length && !p.alerts.length;
 const isIsoDate = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
 
 function sanitizePlan(raw: unknown): Plan {
@@ -492,12 +496,33 @@ function sanitizePlan(raw: unknown): Plan {
       }
     }
   }
+  const t = (raw as { targets?: unknown }).targets;
+  if (t && typeof t === "object") {
+    for (const [k, v] of Object.entries(t as Record<string, unknown>)) {
+      if ((k === OTHERS_KEY || CATALOG[k]) && typeof v === "number" && v > 0 && v <= 100) out.targets[k] = v;
+    }
+  }
+  const al = (raw as { alerts?: unknown }).alerts;
+  if (Array.isArray(al)) {
+    const seen = new Set<string>();
+    for (const item of al) {
+      if (!item || typeof item !== "object") continue;
+      const a = item as Partial<PriceAlert>;
+      if (typeof a.id !== "string" || seen.has(a.id) || typeof a.ticker !== "string" || !CATALOG[a.ticker] || (a.op !== "gte" && a.op !== "lte") || !posNum(a.price)) continue;
+      seen.add(a.id);
+      out.alerts.push({ id: a.id, ticker: a.ticker, ba: a.ba === true, op: a.op, price: a.price });
+    }
+  }
   return out;
 }
 
-/** Une dos anotaciones: lo de `a` gana cuando las dos dicen algo del mismo pago. */
+/** Une dos anotaciones: lo de `a` gana cuando las dos dicen algo de lo mismo. */
 function mergePlan(a: Plan, b: Plan): Plan {
-  return { div: { tax: a.div.tax || b.div.tax, paid: { ...b.div.paid, ...a.div.paid }, manual: mergeById(a.div.manual, b.div.manual) } };
+  return {
+    div: { tax: a.div.tax || b.div.tax, paid: { ...b.div.paid, ...a.div.paid }, manual: mergeById(a.div.manual, b.div.manual) },
+    targets: Object.keys(a.targets).length ? a.targets : b.targets,
+    alerts: mergeById(a.alerts, b.alerts),
+  };
 }
 
 function sanitizeExtras(raw: unknown): Extra[] {
@@ -2874,6 +2899,16 @@ export default function InversionesPage() {
   const [mDate, setMDate] = useState("");
   const [mLabel, setMLabel] = useState("");
   const [mUsd, setMUsd] = useState("");
+  // Objetivos de reparto y alertas de precio
+  const [tgtEdit, setTgtEdit] = useState<Record<string, string> | null>(null);
+  const [tgtAdd, setTgtAdd] = useState("");
+  const [tgtErr, setTgtErr] = useState("");
+  const [newMoney, setNewMoney] = useState("");
+  const [alTicker, setAlTicker] = useState("");
+  const [alBa, setAlBa] = useState(false);
+  const [alOp, setAlOp] = useState<"gte" | "lte">("gte");
+  const [alPrice, setAlPrice] = useState("");
+  const [alErr, setAlErr] = useState("");
   // Otros activos
   const [xOpen, setXOpen] = useState(false);
   const [xId, setXId] = useState<string | null>(null);
@@ -3308,6 +3343,89 @@ export default function InversionesPage() {
     setExportMsg(downloadBytes(name, "text/csv;charset=utf-8", buildCsv(purchaseRows())) ? tr("Se descargó {0}.", name) : tr("Este navegador no dejó descargar el archivo."));
   };
 
+  // ── Objetivos de reparto ───────────────────────────────────────────────────
+  const tgtLabel = (key: string) => (key === OTHERS_KEY ? tr("Otros activos") : key);
+  const tgtItems = useMemo(() => {
+    const byTicker = new Map<string, number>();
+    for (const p of computed.positions) if (p.ok) byTicker.set(p.ticker, (byTicker.get(p.ticker) ?? 0) + p.valueUsd);
+    const items = Array.from(byTicker.entries()).map(([key, value]) => ({ key, label: key, value }));
+    const others = computed.extraRows.reduce((s, r) => s + r.valueUsd, 0);
+    if (others > 0) items.push({ key: OTHERS_KEY, label: tr("Otros activos"), value: others });
+    return items;
+  }, [computed, lang]);
+  const newMoneyUsd = newMoney.trim() ? parseNum(newMoney, "USD") ?? 0 : 0;
+  const reb = useMemo(() => rebalance(tgtItems, plan.targets, newMoneyUsd), [tgtItems, plan.targets, newMoneyUsd]);
+  const hasTargets = Object.keys(plan.targets).length > 0;
+  /** Para pasar dólares a unidades: la posición más grande de ese título, o el precio de Nueva York. */
+  const unitForTicker = (ticker: string): { usd: number; market: string } | null => {
+    const pos = computed.positions.filter((p) => p.ticker === ticker && p.ok).sort((a, b) => b.valueUsd - a.valueUsd)[0];
+    const u = unitOf(pos ?? { ticker, ccy: quoteCcyOf(ticker) === "AUD" ? "AUD" : "USD" });
+    return u.ok && u.usd > 0 ? { usd: u.usd, market: u.market } : null;
+  };
+  const unitsText = (key: string, usd: number): string => {
+    if (key === OTHERS_KEY) return "";
+    const u = unitForTicker(key);
+    const n = u ? Math.round(Math.abs(usd) / u.usd) : 0;
+    return u && n >= 1 ? ` (≈ ${qtyText(n)} · ${u.market})` : "";
+  };
+  const openTargets = () => {
+    const keys = [...new Set([...tgtItems.map((x) => x.key), ...Object.keys(plan.targets)])];
+    setTgtEdit(Object.fromEntries(keys.map((k) => [k, plan.targets[k] ? numIn(plan.targets[k]) : ""])));
+    setTgtErr(""); setTgtAdd("");
+  };
+  const fillTargetsFromToday = () => {
+    if (!tgtEdit) return;
+    // Enteros que suman 100: se redondea para abajo y los puntos que sobran van a los que más perdieron.
+    const keys = Object.keys(tgtEdit);
+    const pcts = keys.map((k) => reb.rows.find((r) => r.key === k)?.pct ?? 0);
+    const whole = pcts.map((x) => Math.floor(x));
+    let left = Math.round(pcts.reduce((s, x) => s + x, 0)) - whole.reduce((s, x) => s + x, 0);
+    for (const i of pcts.map((x, idx) => [x - Math.floor(x), idx]).sort((a, b) => b[0] - a[0]).map((x) => x[1])) {
+      if (left <= 0) break;
+      whole[i] += 1; left -= 1;
+    }
+    setTgtEdit(Object.fromEntries(keys.map((k, i) => [k, whole[i] > 0 ? String(whole[i]) : ""])));
+  };
+  const tgtSum = tgtEdit ? Object.values(tgtEdit).reduce((s, v) => s + (v.trim() ? parseNum(v, "ARS") ?? 0 : 0), 0) : 0;
+  const saveTargets = () => {
+    if (!tgtEdit) return;
+    const next: Record<string, number> = {};
+    for (const [k, v] of Object.entries(tgtEdit)) {
+      if (!v.trim()) continue;
+      const n = parseNum(v, "ARS");
+      if (n === null || n < 0 || n > 100) { setTgtErr(tr("El objetivo de {0} tiene que ser un porcentaje entre 0 y 100.", tgtLabel(k))); return; }
+      if (n > 0) next[k] = n;
+    }
+    const sum = Object.values(next).reduce((s, n) => s + n, 0);
+    if (sum > 100.01) { setTgtErr(tr("Los objetivos suman {0}: no pueden pasar de 100 %.", YLD(sum, 1))); return; }
+    setPlan((p) => ({ ...p, targets: next }));
+    setTgtEdit(null);
+  };
+
+  // ── Alertas de precio ──────────────────────────────────────────────────────
+  const alertNow = (a: { ticker: string; ba: boolean }): number | null => (a.ba ? BA[a.ticker]?.price : CATALOG[a.ticker]?.price) ?? null;
+  const alertPx = (a: { ticker: string; ba: boolean }, n: number) => (a.ba ? PESOS(n, 2) : quotePx(a.ticker, n));
+  const alertMarket = (a: { ticker: string; ba: boolean }) => (a.ba ? BA[a.ticker]?.symbol ?? "BYMA" : quoteCcyOf(a.ticker) === "AUD" ? "ASX" : tr("Nueva York"));
+  const alertsHit = plan.alerts.filter((a) => alertHit(a, alertNow(a)));
+  const alSym = followed.includes(alTicker) ? alTicker : followed[0] ?? "";
+  const alUseBa = alBa && Boolean(BA[alSym]);
+  const addAlert = () => {
+    const price = parseNum(alPrice, alUseBa ? "ARS" : "USD");
+    if (!alSym || !CATALOG[alSym]) { setAlErr(tr("Elegí un título de la lista.")); return; }
+    if (price === null || !(price > 0)) { setAlErr(tr("El precio tiene que ser un número mayor a cero.")); return; }
+    setPlan((p) => ({ ...p, alerts: [...p.alerts, { id: newId(), ticker: alSym, ba: alUseBa, op: alOp, price }] }));
+    setAlPrice(""); setAlErr("");
+  };
+  const removeAlerts = (ids: string[]) => setPlan((p) => ({ ...p, alerts: p.alerts.filter((a) => !ids.includes(a.id)) }));
+  const alertsBanner = alertsHit.length ? (
+    <Callout tone="info" lead={alertsHit.length === 1 ? tr("Se cumplió una alerta de precio.") : tr("Se cumplieron {0} alertas de precio.", alertsHit.length)}>
+      {alertsHit.map((a) => (
+        <div key={a.id}><b>{a.ticker}</b>{" · "}{alertMarket(a)}{": "}{tr("está en {0}", alertPx(a, alertNow(a) ?? 0))}{" · "}{a.op === "gte" ? tr("avisar si sube a {0}", alertPx(a, a.price)) : tr("avisar si baja a {0}", alertPx(a, a.price))}</div>
+      ))}
+      <div className="inv-row"><Button label={tr("Listo, quitar las cumplidas")} onClick={() => removeAlerts(alertsHit.map((a) => a.id))} /></div>
+    </Callout>
+  ) : null;
+
   // ── Recordatorio de respaldo ───────────────────────────────────────────────
   const BACKUP_EVERY_DAYS = 30;
   const backupRef = [backupAt, backupSnooze].filter((x): x is string => Boolean(x)).sort().pop() ?? null;
@@ -3568,6 +3686,7 @@ export default function InversionesPage() {
             ))}
           </div>
         ) : null}
+        {alertsBanner}
         {backupDue ? (
           <Callout tone="warning" lead={backupDays != null ? tr("Hace {0} días que no guardás un respaldo y la cartera cambió.", backupDays) : tr("Todavía no guardaste un respaldo de esta cartera.")}>
             {tr("Tus compras viven solo en este navegador: si se borran sus datos o cambiás de dispositivo, se pierden.")}
@@ -3659,6 +3778,69 @@ export default function InversionesPage() {
               <Pie parts={pieParts} total={MONEY(computed.valueUsd)} label={tr("Valor")} />
             </Section>
           </Grid>
+        ) : null}
+
+        {tgtItems.length || hasTargets ? (
+          <Section heading={tr("Objetivos y rebalanceo")} caption={tr("Decidí qué porcentaje querés tener en cada título y la página te dice cuánto comprar o vender para llegar.")}>
+            {tgtEdit ? (
+              <div className="inv-inline">
+                <h3>{tr("Porcentaje objetivo de cada título")}</h3>
+                <div className="inv-inline-grid">
+                  {Object.keys(tgtEdit).map((k) => {
+                    const row = reb.rows.find((r) => r.key === k);
+                    return <Input key={k} label={tr("{0} (hoy {1})", tgtLabel(k), YLD(row?.pct ?? 0, 1))} value={tgtEdit[k]} onChange={(v: string) => setTgtEdit({ ...tgtEdit, [k]: v })} placeholder="0" />;
+                  })}
+                </div>
+                {followed.some((s) => !(s in tgtEdit)) ? (
+                  <div className="inv-row">
+                    <Select options={[{ value: "", label: tr("Sumar un título que todavía no tenés…") }, ...followed.filter((s) => !(s in tgtEdit)).map((s) => ({ value: s, label: `${s} · ${CATALOG[s].name}` }))]} value={tgtAdd} onChange={(v: string) => { if (v) setTgtEdit({ ...tgtEdit, [v]: "" }); setTgtAdd(""); }} />
+                  </div>
+                ) : null}
+                <p className="inv-hint">{tr("Suman {0}.", YLD(tgtSum, 1))}{" "}{tgtSum < 99.99 ? tr("Lo que falte hasta 100 % queda sin objetivo.") : ""}{" "}{tr("Dejá vacío lo que no quieras incluir.")}</p>
+                <div className="inv-row">
+                  <Button label={tr("Guardar")} variant="primary" onClick={saveTargets} />
+                  <Button label={tr("Usar el reparto de hoy")} onClick={fillTargetsFromToday} />
+                  <Button label={tr("Cancelar")} onClick={() => setTgtEdit(null)} />
+                </div>
+                {tgtErr ? <Callout tone="danger">{tgtErr}</Callout> : null}
+              </div>
+            ) : hasTargets ? (
+              <>
+                <div className="inv-inline-grid">
+                  <Input label={tr("Plata nueva para invertir (USD)")} value={newMoney} onChange={setNewMoney} placeholder={tr("Opcional")} />
+                </div>
+                <Table
+                  columns={[tr("Título"), tr("Valor"), tr("Hoy"), tr("Objetivo"), tr("Diferencia"), tr("Para llegar al objetivo"), ...(newMoneyUsd > 0 ? [tr("Con la plata nueva")] : [])]}
+                  align={["start", "end", "end", "end", "end", "start", "start"]}
+                  rows={reb.rows.map((r) => {
+                    const off = r.target != null ? r.pct - r.target : null;
+                    const near = r.delta != null && Math.abs(r.delta) < reb.total * 0.005;
+                    return [
+                      tgtLabel(r.key), MONEY(r.value), YLD(r.pct, 1),
+                      r.target != null ? YLD(r.target, 1) : "—",
+                      off != null ? { text: `${off >= 0.05 ? "+" : off <= -0.05 ? "−" : ""}${formatDec(Math.abs(off), 1)} pp`, tone: near ? undefined : off > 0 ? "danger" as const : "success" as const } : "—",
+                      r.delta == null ? tr("Sin objetivo") : near ? tr("En el objetivo") : r.delta > 0 ? { text: tr("Comprar {0}", MONEY(r.delta)) + unitsText(r.key, r.delta), tone: "success" as const } : { text: tr("Vender {0}", MONEY(-r.delta)) + unitsText(r.key, r.delta), tone: "danger" as const },
+                      ...(newMoneyUsd > 0 ? [r.buyWithNew >= 0.005 ? tr("Comprar {0}", MONEY(r.buyWithNew)) + unitsText(r.key, r.buyWithNew) : "—"] : []),
+                    ];
+                  })}
+                />
+                <p className="inv-hint">
+                  {tr("«Diferencia» son puntos porcentuales por encima (+) o por debajo (−) del objetivo.")}{" "}
+                  {reb.targetSum < 99.99 ? tr("Los objetivos suman {0}; el resto no tiene objetivo.", YLD(reb.targetSum, 1)) + " " : ""}
+                  {newMoneyUsd > 0 ? tr("Con la plata nueva no hace falta vender: se reparte entre lo que está por debajo de su objetivo.") + (reb.unassignedNew >= 0.005 ? " " + tr("Sobran {0} después de llevar todo a su objetivo.", MONEY(reb.unassignedNew)) : "") : tr("Si vas a sumar plata, escribila arriba y te digo cómo repartirla sin vender nada.")}
+                  {" "}{tr("Son cuentas, no una recomendación de inversión; no incluyen comisiones ni impuestos.")}
+                </p>
+                <div className="inv-row">
+                  <Button label={tr("Cambiar objetivos")} onClick={openTargets} />
+                  <Button label={tr("Borrar objetivos")} onClick={() => setPlan((p) => ({ ...p, targets: {} }))} />
+                </div>
+              </>
+            ) : (
+              <div className="inv-row">
+                <Button label={tr("Definir objetivos")} onClick={openTargets} />
+              </div>
+            )}
+          </Section>
         ) : null}
 
         <Section heading={editingId ? tr("Editar compra") : lots.length ? tr("Compras") : tr("Agregar una compra")} id="compras">
@@ -3762,6 +3944,7 @@ export default function InversionesPage() {
 
       {tab === "calor" ? (
       <>
+        {alertsBanner}
         <Section heading={tr("Tu lista")} caption={tr("Estos títulos aparecen acá, en Dividendos y en Noticias. Los que tenés en cartera se agregan solos.")} actions={<Button label={tr("Volver a la lista inicial")} onClick={() => setWatch([...DEFAULT_WATCH])} />}>
           <WatchPicker followed={followed} held={heldTickers} onAdd={addToWatch} onRemove={removeFromWatch} />
         </Section>
@@ -3789,6 +3972,37 @@ export default function InversionesPage() {
                     { label: tr("52 semanas"), value: `${quotePx(chartSym, chartQ.lo52)} a ${pxDec(chartQ.hi52)}` },
                   ]} />
                 </>
+              ) : null}
+            </Section>
+            <Section heading={tr("Alertas de precio")} caption={tr("Elegí un precio y la página te avisa cuando el título llega. Revisa cada vez que la abrís o que llegan datos nuevos; con la página cerrada no puede avisar.")}>
+              <div className="inv-inline-grid">
+                <Select label={tr("Título")} options={followed.map((s) => ({ value: s, label: `${s} · ${CATALOG[s].name}` }))} value={alSym} onChange={(v: string) => { setAlTicker(v); setAlErr(""); }} />
+                {BA[alSym] ? <Select label={tr("Precio de")} options={[{ value: "ny", label: tr("Nueva York, en dólares") }, { value: "ba", label: tr("BYMA ({0}), en pesos", BA[alSym]?.symbol ?? "") }]} value={alUseBa ? "ba" : "ny"} onChange={(v: string) => setAlBa(v === "ba")} /> : null}
+                <Select label={tr("Avisar si")} options={[{ value: "gte", label: tr("sube hasta") }, { value: "lte", label: tr("baja hasta") }]} value={alOp} onChange={(v: string) => setAlOp(v === "lte" ? "lte" : "gte")} />
+                <Input label={tr("Precio")} value={alPrice} onChange={setAlPrice} placeholder={alSym && alertNow({ ticker: alSym, ba: alUseBa }) ? formatDec(alertNow({ ticker: alSym, ba: alUseBa }) ?? 0) : ""} />
+              </div>
+              <div className="inv-row">
+                <Button label={tr("Agregar alerta")} variant="primary" onClick={addAlert} />
+                {alSym && alertNow({ ticker: alSym, ba: alUseBa }) ? <span className="inv-hint">{tr("Ahora está en {0}.", alertPx({ ticker: alSym, ba: alUseBa }, alertNow({ ticker: alSym, ba: alUseBa }) ?? 0))}</span> : null}
+              </div>
+              {alErr ? <Callout tone="danger">{alErr}</Callout> : null}
+              {plan.alerts.length ? (
+                <Table
+                  columns={[tr("Título"), tr("Mercado"), tr("Avisar si"), tr("Ahora"), tr("Falta"), tr("Estado"), ""]}
+                  align={["start", "start", "start", "end", "end", "start", "end"]}
+                  rows={plan.alerts.map((a) => {
+                    const now = alertNow(a);
+                    const hit = alertHit(a, now);
+                    return [
+                      a.ticker, alertMarket(a),
+                      `${a.op === "gte" ? tr("sube hasta") : tr("baja hasta")} ${alertPx(a, a.price)}`,
+                      now ? alertPx(a, now) : "—",
+                      now && !hit ? PCT((a.price / now - 1) * 100) : "—",
+                      hit ? { text: tr("Se cumplió"), tone: "success" as const } : now ? tr("Esperando") : { text: tr("Sin cotización"), tone: "warning" as const },
+                      <Button label={tr("Quitar")} onClick={() => removeAlerts([a.id])} />,
+                    ];
+                  })}
+                />
               ) : null}
             </Section>
           </>

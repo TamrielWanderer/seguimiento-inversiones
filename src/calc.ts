@@ -490,3 +490,46 @@ export function dividendLedger(paid: PaidDividend[], book: DividendBook): Divide
     confirmed: lines.filter((l) => l.source !== "estimado").length,
   };
 }
+
+// ── Objetivos de reparto y alertas de precio ────────────────────────────────
+
+export type RebalanceRow = {
+  key: string; label: string; value: number;
+  /** Peso de hoy y peso objetivo, en % (target es null si no se le puso objetivo). */
+  pct: number; target: number | null;
+  /** Cuánto comprar (positivo) o vender (negativo) para llegar al objetivo con la plata de hoy. */
+  delta: number | null;
+  /** Cuánto de la plata nueva conviene poner acá para acercarse al objetivo sin vender nada. */
+  buyWithNew: number;
+};
+
+/**
+ * Compara el reparto de hoy con los objetivos (% por clave). Con `newMoney`, reparte esa plata solo
+ * entre lo que quedó por debajo de su objetivo, en proporción a lo que le falta: es la forma de
+ * rebalancear sin vender. Lo que sobra (si alcanza para todos) queda en `unassignedNew`.
+ */
+export function rebalance(items: { key: string; label: string; value: number }[], targets: Record<string, number>, newMoney = 0): { rows: RebalanceRow[]; total: number; targetSum: number; unassignedNew: number } {
+  const held = items.filter((x) => x.value > 0);
+  const total = held.reduce((s, x) => s + x.value, 0);
+  const validTarget = (k: string): number | null => { const t = targets[k]; return typeof t === "number" && t > 0 ? t : null; };
+  const base = [
+    ...[...held].sort((a, b) => b.value - a.value),
+    ...Object.keys(targets).filter((k) => validTarget(k) != null && !held.some((x) => x.key === k)).sort().map((k) => ({ key: k, label: items.find((x) => x.key === k)?.label ?? k, value: 0 })),
+  ];
+  const extra = Math.max(0, newMoney || 0);
+  const gaps = base.map((x) => { const t = validTarget(x.key); return t == null ? 0 : Math.max(0, (t / 100) * (total + extra) - x.value); });
+  const gapSum = gaps.reduce((s, g) => s + g, 0);
+  const scale = gapSum > extra && gapSum > 0 ? extra / gapSum : 1;
+  const rows = base.map((x, i): RebalanceRow => {
+    const target = validTarget(x.key);
+    return { key: x.key, label: x.label, value: x.value, pct: total ? (x.value / total) * 100 : 0, target, delta: target == null ? null : (target / 100) * total - x.value, buyWithNew: extra > 0 ? gaps[i] * scale : 0 };
+  });
+  return { rows, total, targetSum: rows.reduce((s, r) => s + (r.target ?? 0), 0), unassignedNew: extra > 0 ? Math.max(0, extra - gapSum) : 0 };
+}
+
+/** Aviso de precio: `ba` = precio en pesos en BYMA; si no, el de Nueva York (o ASX). */
+export type PriceAlert = { id: string; ticker: string; ba: boolean; op: "gte" | "lte"; price: number };
+
+/** ¿Se cumplió el aviso con el precio de ahora? Sin precio, no. */
+export const alertHit = (a: PriceAlert, current: number | null | undefined): boolean =>
+  typeof current === "number" && current > 0 && (a.op === "gte" ? current >= a.price : current <= a.price);
