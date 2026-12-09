@@ -348,8 +348,8 @@ export function extendedFromQuote(q, lastClose) {
 }
 
 /**
- * Un panel de data912 ([{ symbol, c, pct_change, ... }]: bonos, letras u obligaciones negociables
- * de BYMA) como { SÍMBOLO: [último precio, variación del día en %, tipo] }. Solo símbolos con precio.
+ * Fuente de respaldo. Un panel de data912 ([{ symbol, c, pct_change, ... }]: bonos, letras u
+ * obligaciones negociables de BYMA) como { SÍMBOLO: [último precio, variación del día en %, tipo] }. Solo símbolos con precio.
  * En BYMA estos precios son por cada 100 nominales. `kind`: "B" bono, "L" letra, "O" ON.
  */
 export function bondPanel(rows, kind) {
@@ -360,4 +360,32 @@ export function bondPanel(rows, kind) {
     out[sym] = [round(r.c, 4), typeof r.pct_change === "number" && Number.isFinite(r.pct_change) ? round(r.pct_change, 2) : null, kind];
   }
   return out;
+}
+
+/**
+ * Fuente principal. Un panel de BYMA Open Data (el mercado mismo, con unos 20 minutos de demora) en el
+ * mismo formato que `bondPanel`. La respuesta es una lista o { data: [...] } con filas
+ * { symbol, settlementType, trade, closingPrice, previousClosingPrice, ... }.
+ * Precio: la última operación del día; si hoy no operó, el cierre, y si no, el cierre anterior.
+ * La variación se calcula contra el cierre anterior (sin operación de hoy queda vacía).
+ * Si un símbolo viene en más de un plazo, gana la fila con operación y, a igualdad, el plazo más largo.
+ */
+export function bymaPanel(res, kind) {
+  const rows = Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : [];
+  const pos = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
+  const best = {};
+  for (const r of rows) {
+    const sym = typeof r?.symbol === "string" ? r.symbol.trim().toUpperCase() : "";
+    if (!/^[A-Z0-9]{2,12}$/.test(sym)) continue;
+    const trade = pos(r.trade);
+    const prevClose = pos(r.previousClosingPrice);
+    const price = trade ?? pos(r.closingPrice) ?? prevClose;
+    if (price == null) continue;
+    const fresh = trade != null || pos(r.closingPrice) != null;
+    const rank = (trade != null ? 2 : fresh ? 1 : 0) * 10 + (Number(r.settlementType) || 0);
+    if (best[sym] && best[sym].rank >= rank) continue;
+    const chg = fresh && prevClose != null ? round((price / prevClose - 1) * 100, 2) : null;
+    best[sym] = { rank, row: [round(price, 4), chg != null && Math.abs(chg) <= 60 ? chg : null, kind] };
+  }
+  return Object.fromEntries(Object.entries(best).map(([sym, b]) => [sym, b.row]));
 }
