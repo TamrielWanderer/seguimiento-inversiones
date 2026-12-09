@@ -98,6 +98,7 @@ type IndexRow = {
 type Pair = { compra: number; venta: number };
 type NewsLink = { title: string; site: string; date: string; href: string };
 type TickerNote = { date: string; text: string; news: NewsLink[] };
+type Tender = { id: string; url: string | null; title: string; pub: string | null; date: string; from: string | null; to: string | null; settle: string | null; items: { k: string; due: string; sym?: string }[] };
 type CalEvent = { date: string; ticker: string; title: string; detail: string; src: string };
 
 export type Dataset = {
@@ -120,6 +121,8 @@ export type Dataset = {
   meta?: Record<string, [string, string]>;
   /** Bonos, letras y ON de BYMA: símbolo → [precio cada 100 nominales, variación del día en %, tipo B/L/O]. */
   bonds?: { asOf: string | null; items: Record<string, [number, number | null, string]> } | null;
+  /** Licitaciones del Tesoro anunciadas (date = día en que se reciben las ofertas), de la más vieja a la más nueva. */
+  tenders?: { asOf: string | null; items: Tender[] } | null;
   /** Cierres semanales de 5 años, alineados a weeks */
   hist?: { weeks: string[]; series: Record<string, (number | null)[]> } | null;
   notes: {
@@ -652,6 +655,18 @@ function writePersisted(watch: string[], lots: Lot[], updatedAt?: string, more?:
 
 /** Cuándo se llevó el último respaldo de cada cartera (archivo, código o QR). */
 const BACKUP_AT_KEY = "tu-cartera-respaldo-v1";
+/** Licitaciones que la persona ya vio y pidió no volver a mostrar arriba (ids). No viaja en el respaldo. */
+const TENDERS_SEEN_KEY = "tu-cartera-licitaciones-v1";
+function readTendersSeen(): string[] {
+  try {
+    const raw: unknown = JSON.parse(getStorage()?.getItem(TENDERS_SEEN_KEY) || "[]");
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string").slice(-50) : [];
+  } catch {
+    return [];
+  }
+}
+const TENDERS_INFO_URL = "https://www.argentina.gob.ar/economia/finanzas/licitaciones";
+const TENDERS_MAIL_URL = "https://www.argentina.gob.ar/economia/finanzas/suscripcion";
 /** Cuándo se pidió «recordármelo más adelante». */
 const BACKUP_SNOOZE_KEY = "tu-cartera-respaldo-despues-v1";
 function readBackupAt(portfolioId: string, key = BACKUP_AT_KEY): string | null {
@@ -2927,6 +2942,9 @@ export default function InversionesPage() {
   const [alOp, setAlOp] = useState<"gte" | "lte">("gte");
   const [alPrice, setAlPrice] = useState("");
   const [alErr, setAlErr] = useState("");
+  // Licitaciones del Tesoro
+  const [tendersSeen, setTendersSeen] = useState<string[]>(readTendersSeen);
+  const [tenderMsg, setTenderMsg] = useState("");
   // Resumen anual
   const [taxYear, setTaxYear] = useState("");
   const [taxMsg, setTaxMsg] = useState("");
@@ -3607,6 +3625,48 @@ export default function InversionesPage() {
   const weekEnd = addDaysIso(todayIso, 7);
   const weekEvents = calMine.filter((e) => e.date <= weekEnd);
 
+  // ── Licitaciones del Tesoro ────────────────────────────────────────────────
+  const tendersAll = D.tenders?.items ?? [];
+  const tendersNext = tendersAll.filter((t) => t.date >= todayIso);
+  const tendersPast = tendersAll.filter((t) => t.date < todayIso).slice(-3).reverse();
+  const tendersNew = tendersNext.filter((t) => !tendersSeen.includes(t.id));
+  const weekdayOf = (iso: string): string => new Intl.DateTimeFormat(lang === "en" ? "en-GB" : "es-AR", { weekday: "long", timeZone: "UTC" }).format(new Date(`${iso}T12:00:00Z`));
+  const tenderDay = (iso: string): string => `${weekdayOf(iso)} ${fmtIso(iso)}`;
+  const tenderHours = (t: Tender): string => (t.from && t.to ? tr("de {0} a {1}", t.from, t.to) : "—");
+  const tenderItem = (i: Tender["items"][number]): string => `${i.k}${i.sym ? ` ${i.sym}` : ""} ${tr("al")} ${fmtIso(i.due)}${i.sym ? "" : ` (${tr("nueva")})`}`;
+  const tenderItems = (t: Tender): string => (t.items.length ? t.items.map(tenderItem).join(" · ") : tr("Instrumentos en el llamado oficial."));
+  const markTendersSeen = (ids: string[]) => {
+    const next = Array.from(new Set([...tendersSeen, ...ids])).slice(-50);
+    setTendersSeen(next);
+    try { getStorage()?.setItem(TENDERS_SEEN_KEY, JSON.stringify(next)); } catch { /* sin guardado: vuelve a avisar la próxima vez */ }
+  };
+  const goToTenders = () => {
+    setTab("mercado");
+    setTimeout(() => document.getElementById("inv-licitaciones")?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+  };
+  const exportTenders = () => {
+    const evs: IcsEvent[] = tendersNext.map((t) => ({
+      date: t.date,
+      title: t.from && t.to ? tr("Licitación del Tesoro ({0} a {1})", t.from, t.to) : tr("Licitación del Tesoro"),
+      detail: [tenderItems(t), t.settle ? tr("Liquida el {0}.", fmtIso(t.settle)) : "", t.url ?? "", tr("El banco o el broker suelen cerrar la carga de órdenes antes del horario oficial.")].filter(Boolean).join(" "),
+      uid: `licitacion-${t.id.replace(/[^A-Za-z0-9-]+/g, "").slice(0, 80)}-${t.date}@seguimiento-inversiones`,
+    }));
+    if (evs.length === 0) { setTenderMsg(tr("No hay licitaciones anunciadas para agregar.")); return; }
+    const ok = downloadBytes("licitaciones.ics", "text/calendar;charset=utf-8", new TextEncoder().encode(buildIcs(evs, tr("Licitaciones del Tesoro"))));
+    setTenderMsg(ok ? tr("Se descargó licitaciones.ics. Abrilo para sumarlo a tu calendario.") : tr("Este navegador no dejó descargar el archivo."));
+  };
+  const tendersBanner = tendersNew.length ? (
+    <Callout tone="info" lead={tendersNew.length === 1 ? tr("Hay una licitación del Tesoro anunciada.") : tr("Hay {0} licitaciones del Tesoro anunciadas.", tendersNew.length)}>
+      {tendersNew.map((t) => (
+        <div key={t.id}><b>{tenderDay(t.date)}</b>{t.from && t.to ? `, ${tenderHours(t)}` : ""}{": "}{tenderItems(t)}</div>
+      ))}
+      <div className="inv-row">
+        <Button label={tr("Ver el detalle")} variant="primary" onClick={goToTenders} />
+        <Button label={tr("Listo, no avisar más")} onClick={() => markTendersSeen(tendersNew.map((t) => t.id))} />
+      </div>
+    </Callout>
+  ) : null;
+
   // ── Gráficos ───────────────────────────────────────────────────────────────
   const hasPort = lots.length > 0 || extras.length > 0 || sales.length > 0;
   const okPositions = computed.positions.filter((p) => p.ok);
@@ -3800,6 +3860,7 @@ export default function InversionesPage() {
           </div>
         ) : null}
         {alertsBanner}
+        {tendersBanner}
         {backupDue ? (
           <Callout tone="warning" lead={backupDays != null ? tr("Hace {0} días que no guardás un respaldo y la cartera cambió.", backupDays) : tr("Todavía no guardaste un respaldo de esta cartera.")}>
             {tr("Tus compras viven solo en este navegador: si se borran sus datos o cambiás de dispositivo, se pierden.")}
@@ -4114,6 +4175,7 @@ export default function InversionesPage() {
       {tab === "calor" ? (
       <>
         {alertsBanner}
+        {tendersBanner}
         <Section heading={tr("Tu lista")} caption={tr("Estos títulos aparecen acá, en Dividendos y en Noticias. Los que tenés en cartera se agregan solos.")} actions={<Button label={tr("Volver a la lista inicial")} onClick={() => setWatch([...DEFAULT_WATCH])} />}>
           <WatchPicker followed={followed} held={heldTickers} onAdd={addToWatch} onRemove={removeFromWatch} />
         </Section>
@@ -4325,6 +4387,32 @@ export default function InversionesPage() {
               : [r.label, idxLevel(r), pctCell(r.chg), pctCell(r.m1), pctCell(r.m3)])}
           />
           {D.notes.market ? <Text>{D.notes.market}</Text> : null}
+        </Section>
+        <Section id="inv-licitaciones" heading={tr("Licitaciones del Tesoro")} caption={tr("Letras y bonos que el Tesoro Nacional ofrece en licitación. La Secretaría de Finanzas las anuncia unos dos días antes; la página las busca dos veces por día.")}>
+          {tendersNext.length ? (
+            <Table
+              columns={[tr("Fecha"), tr("Ofertas"), tr("Liquidación"), tr("Instrumentos"), ""]}
+              align={["start", "start", "start", "start", "end"]}
+              rows={tendersNext.map((t) => [
+                tenderDay(t.date), tenderHours(t), t.settle ? fmtIso(t.settle) : "—", tenderItems(t),
+                t.url ? <a key="l" className="inv-link" href={safeHref(t.url)} target="_blank" rel="noopener noreferrer">{tr("Ver el llamado")}</a> : "",
+              ])}
+            />
+          ) : <p className="inv-hint">{tr("No hay ninguna licitación anunciada en este momento.")}{tendersPast[0] ? tr(" La última fue el {0}.", fmtIso(tendersPast[0].date)) : ""}</p>}
+          {tendersNext.length ? (
+            <>
+              <div className="inv-row"><Button label={tr("Agregar al calendario (.ics)")} onClick={exportTenders} /></div>
+              <p className="inv-hint">{tenderMsg || tr("Para participar hay que cargar la orden en el banco o el broker, que suelen cerrar antes del horario oficial.")}</p>
+            </>
+          ) : null}
+          {tendersPast.length && tendersNext.length ? <p className="inv-hint">{tr("Anteriores: {0}.", tendersPast.map((t) => fmtIso(t.date)).join(", "))}</p> : null}
+          <p className="inv-hint">
+            {tr("Con la página cerrada no puede avisar. Para enterarte igual: ")}
+            <a className="inv-link" href={TENDERS_MAIL_URL} target="_blank" rel="noopener noreferrer">{tr("suscripción por mail de la Secretaría de Finanzas")}</a>
+            {" · "}
+            <a className="inv-link" href={TENDERS_INFO_URL} target="_blank" rel="noopener noreferrer">{tr("cronograma oficial")}</a>
+            {D.tenders?.asOf ? ` · ${tr("Revisado {0}.", fmtStampBA(D.tenders.asOf))}` : ""}
+          </p>
         </Section>
         <Section heading={tr("CEDEARs y acciones locales (BYMA)")} caption={tr("El dólar implícito es el que resulta de comparar el precio en pesos con el de Nueva York: si está por encima del MEP, ese CEDEAR está caro en pesos.")}>
           <Table

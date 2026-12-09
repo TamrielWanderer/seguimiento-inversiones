@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { mergeLicitaciones } from "./licitaciones.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const FILES = {
@@ -67,6 +68,8 @@ export function buildDataset(catalogo, mercado, noticias, now = new Date()) {
     if (!ok) problems.push(`noticias.json: evento de calendario inválido (${e.ticker} ${e.date})`);
     return ok;
   });
+  // Licitaciones: las que leyó la actualización más las cargadas a mano en noticias.json (ganan las de a mano).
+  const tenderItems = mergeLicitaciones(mercado.tenders?.items, (noticias.licitaciones || []).map((x) => ({ ...x, id: x?.id || `manual-${x?.date}-${x?.title || ""}` })), now.toISOString().slice(0, 10));
   const dataset = {
     v: 2,
     generatedAt: mercado.generatedAt,
@@ -86,6 +89,8 @@ export function buildDataset(catalogo, mercado, noticias, now = new Date()) {
     indices: mercado.indices || [],
     // Bonos, letras y ON de BYMA: { símbolo: [precio cada 100 nominales, variación %, tipo] }
     bonds: mercado.bonds?.items && Object.keys(mercado.bonds.items).length ? { asOf: mercado.bonds.asOf ?? null, items: mercado.bonds.items } : null,
+    // Licitaciones del Tesoro: { date (día de las ofertas), from, to, settle, items: [{ k, due, sym? }], url }
+    tenders: tenderItems.length ? { asOf: mercado.tenders?.asOf ?? null, items: tenderItems } : null,
     notes: {
       updatedAt: noticias.updatedAt || null,
       market: noticias.updatedAt && noticias.updatedAt >= oldest ? (noticias.market || "") : "",

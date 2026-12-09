@@ -4,7 +4,7 @@ name: Actualizar y publicar
 # - Rápido (solo precios y dólar): de lunes a viernes cada 30 minutos mientras los mercados están
 #   abiertos (10:30 a 18:00 de Buenos Aires), más dos antes de la apertura y uno después del cierre.
 #   Lo pide el «Reloj de actualizaciones» (reloj.yml). No guarda nada en el repositorio.
-# - Completo (además dividendos, resultados, noticias, inflación e historia del dólar): a las 18:30
+# - Completo (además dividendos, resultados, noticias, licitaciones del Tesoro, inflación e historia del dólar): a las 18:30
 #   y a las 03:30 de Buenos Aires (para la sesión de Sídney); también lo pide el reloj. Guarda los datos.
 # - Al subir cambios (por ejemplo, editar datos/catalogo.json o datos/noticias.json desde GitHub):
 #   también baja datos nuevos, así un título recién agregado aparece enseguida.
@@ -25,6 +25,7 @@ permissions:
   contents: write
   pages: write
   id-token: write
+  issues: write   # para avisar las licitaciones nuevas con un «issue» (scripts/avisar.mjs)
 
 concurrency:
   group: publicar
@@ -54,6 +55,15 @@ jobs:
 
       - name: Probar cálculos
         run: npm run probar
+
+      # Un «issue» por cada licitación del Tesoro que todavía no pasó y no se avisó: GitHub manda el
+      # mail y la notificación del celular. Solo en la corrida completa, que es la que busca llamados.
+      - name: Avisar licitaciones nuevas
+        if: ${{ inputs.modo != 'rapido' }}
+        continue-on-error: true
+        run: node scripts/avisar.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
       - name: Compilar la página
         run: npm run build

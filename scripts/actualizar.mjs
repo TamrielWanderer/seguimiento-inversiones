@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { armar, FILES, readJson } from "./armar.mjs";
+import { actualizarLicitaciones } from "./licitaciones.mjs";
 import { quoteFromChart, dividendsFromChart, applyCalendarEvents, indexFromChart, fxFromDolarApi, mepHistory, inflationSeries, bankRates, extendedFromQuote, isoInTz, newsFromSearch, newsKeywords, baQuoteFromChart, isAmbiguousTicker, weekAxis, weeklySeries, mergeDivHist, impliedRatio, bondPanel } from "./calculos.mjs";
 
 const DAY = 86400000;
@@ -30,7 +31,24 @@ async function realSources() {
       clearTimeout(t);
     }
   };
+  // Páginas del sitio oficial donde la Secretaría de Finanzas publica los llamados a licitación.
+  const getText = async (url) => {
+    if (new URL(url).origin !== "https://www.argentina.gob.ar") throw new Error(`dirección no permitida: ${url}`);
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 30000);
+    try {
+      const r = await fetch(url, { signal: ctrl.signal, headers: { "user-agent": "seguimiento-inversiones/3", accept: "text/html" } });
+      if (!r.ok) throw new Error(`HTTP ${r.status} en ${url}`);
+      if (new URL(r.url).origin !== "https://www.argentina.gob.ar") throw new Error(`${url} redirige fuera del sitio oficial`);
+      const text = await r.text();
+      if (text.length > 3_000_000) throw new Error(`página demasiado grande: ${url}`);
+      return text;
+    } finally {
+      clearTimeout(t);
+    }
+  };
   return {
+    pagina: getText,
     chart: (sym, days = 400) => yf.chart(sym, { period1: new Date(Date.now() - days * DAY), interval: "1d", events: "div" }),
     calendar: async (sym) => (await yf.quoteSummary(sym, { modules: ["calendarEvents"] })).calendarEvents ?? null,
     news: (sym) => yf.search(sym, { quotesCount: 0, newsCount: 20 }),
@@ -71,6 +89,8 @@ function sampleSources(dir) {
     inflacion: async () => load("inflacion"),
     plazoFijo: async () => load("plazo_fijo"),
     bonos: async (panel) => (fs.existsSync(file(`bonos_${panel}`)) ? load(`bonos_${panel}`) : []),
+    // Páginas guardadas como { "html": "…" } en pagina_<dirección>.json
+    pagina: async (url) => load(`pagina_${url.replace(/^https:\/\//, "")}`).html,
   };
 }
 
@@ -267,6 +287,16 @@ export async function actualizar({ src, catalogo, prev, now = new Date(), log = 
   const bonds = Object.keys(bondItems).length ? { asOf: bondPanels ? now.toISOString() : prev.bonds?.asOf ?? null, items: bondItems } : null;
   log(`Bonos, letras y ON: ${Object.keys(bondItems).length} símbolos con precio.`);
 
+  // Licitaciones del Tesoro: los llamados nuevos se buscan en la corrida completa (dos veces por día
+  // y al subir cambios). Si el sitio no responde, quedan las que ya se conocían.
+  let tenders = prev.tenders?.items?.length ? prev.tenders : null;
+  if (!rapido && src.pagina) {
+    const r = await actualizarLicitaciones({ pagina: src.pagina, prev: prev.tenders?.items || [], todayIso: todayBA });
+    for (const e of r.errores) log(`Licitaciones: ${e}`);
+    tenders = r.items.length || r.listaOk ? { asOf: r.listaOk ? now.toISOString() : prev.tenders?.asOf ?? null, items: r.items } : null;
+    log(`Licitaciones: ${r.items.length} en los datos, ${r.nuevos} ${r.nuevos === 1 ? "nueva" : "nuevas"}.`);
+  }
+
   // Control de ratios: si el precio deja de coincidir con el ratio cargado, puede haber cambiado.
   for (const t of catalogo.titulos) {
     const r = t.byma?.ratio;
@@ -301,6 +331,7 @@ export async function actualizar({ src, catalogo, prev, now = new Date(), log = 
     news,
     hist: { weeks, series },
     ...(bonds ? { bonds } : {}),
+    ...(tenders ? { tenders } : {}),
     errors,
   };
   const total = catalogo.titulos.length;
