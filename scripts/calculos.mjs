@@ -389,3 +389,65 @@ export function bymaPanel(res, kind) {
   }
   return Object.fromEntries(Object.entries(best).map(([sym, b]) => [sym, b.row]));
 }
+
+// ── Investigación: indicadores técnicos y datos fundamentales ────────────────
+
+/**
+ * Indicadores de la serie diaria: RSI de 14 ruedas (suavizado de Wilder) y medias móviles de 50 y
+ * 200 ruedas. Lo que no se puede calcular por falta de historia queda en null.
+ */
+export function technicals(bars) {
+  const closes = (bars || []).map((b) => b.close).filter((c) => Number.isFinite(c) && c > 0);
+  const mean = (n) => (closes.length >= n ? round(closes.slice(-n).reduce((s, c) => s + c, 0) / n, 4) : null);
+  let rsi = null;
+  const N = 14;
+  if (closes.length > N * 2) {
+    let gain = 0;
+    let loss = 0;
+    for (let i = 1; i <= N; i++) {
+      const d = closes[i] - closes[i - 1];
+      if (d > 0) gain += d; else loss -= d;
+    }
+    gain /= N;
+    loss /= N;
+    for (let i = N + 1; i < closes.length; i++) {
+      const d = closes[i] - closes[i - 1];
+      gain = (gain * (N - 1) + Math.max(d, 0)) / N;
+      loss = (loss * (N - 1) + Math.max(-d, 0)) / N;
+    }
+    rsi = gain + loss === 0 ? 50 : round(100 * gain / (gain + loss), 1);
+  }
+  return { rsi, ma50: mean(50), ma200: mean(200) };
+}
+
+/**
+ * Datos fundamentales de quoteSummary (módulos summaryDetail, defaultKeyStatistics y financialData)
+ * en un objeto chico: solo lo que la página muestra, y solo los números que tienen sentido.
+ * null si no hay ninguno (por ejemplo, un ETF).
+ *   pe / fpe: precio sobre ganancias, de los últimos 12 meses y estimado · pb: precio sobre valor libro
+ *   tgt / nAn / rec: precio objetivo promedio de los analistas, cuántos son y su consenso (1 compra fuerte … 5 venta)
+ *   mcap: capitalización · beta · rg / eg: crecimiento interanual de ventas y de ganancias (%) · pm: margen neto (%)
+ */
+export function fundamentalsFromSummary(sum) {
+  const sd = sum?.summaryDetail || {};
+  const ks = sum?.defaultKeyStatistics || {};
+  const fd = sum?.financialData || {};
+  const pos = (v, d = 2, max = Infinity) => (typeof v === "number" && Number.isFinite(v) && v > 0 && v <= max ? round(v, d) : undefined);
+  const pct = (v) => (typeof v === "number" && Number.isFinite(v) && Math.abs(v) < 50 ? round(v * 100, 1) : undefined);
+  const out = {
+    pe: pos(sd.trailingPE, 1, 2000),
+    fpe: pos(sd.forwardPE ?? ks.forwardPE, 1, 2000),
+    pb: pos(ks.priceToBook, 2, 2000),
+    tgt: pos(fd.targetMeanPrice, 2),
+    nAn: pos(fd.numberOfAnalystOpinions, 0, 500),
+    rec: pos(fd.recommendationMean, 2, 5),
+    mcap: pos(sd.marketCap, 0),
+    beta: typeof sd.beta === "number" && Number.isFinite(sd.beta) && Math.abs(sd.beta) < 10 ? round(sd.beta, 2) : typeof ks.beta === "number" && Number.isFinite(ks.beta) && Math.abs(ks.beta) < 10 ? round(ks.beta, 2) : undefined,
+    rg: pct(fd.revenueGrowth),
+    eg: pct(fd.earningsGrowth),
+    pm: pct(fd.profitMargins ?? ks.profitMargins),
+  };
+  if (!out.tgt || !out.nAn) { delete out.tgt; delete out.nAn; delete out.rec; }
+  for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
+  return Object.keys(out).length ? out : null;
+}

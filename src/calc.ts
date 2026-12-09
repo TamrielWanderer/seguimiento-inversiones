@@ -601,3 +601,91 @@ export function extraLiveValue(x: Extra, priceOf: (sym: string) => number | null
   const px = priceOf(x.sym);
   return px != null && px > 0 ? (x.qty * px) / (x.per ?? 100) : null;
 }
+
+// ── Investigación: oportunidades de compra ──────────────────────────────────
+
+/** Datos fundamentales de un título (los baja la actualización completa; ver fundamentalsFromSummary). */
+export type Fund = { pe?: number; fpe?: number; pb?: number; tgt?: number; nAn?: number; rec?: number; mcap?: number; beta?: number; rg?: number; eg?: number; pm?: number };
+
+export type ResearchIn = {
+  price: number;
+  hi52: number;
+  lo52: number;
+  rsi?: number | null;
+  ma50?: number | null;
+  ma200?: number | null;
+  /** Dividendos de los últimos 12 meses, por acción. */
+  divTtm?: number | null;
+  /** Cierres semanales (los de `hist`), del más viejo al más nuevo. */
+  weekly?: (number | null)[] | null;
+  fund?: Fund | null;
+  /** Días que faltan para la presentación de resultados. */
+  earningsIn?: number | null;
+};
+
+/** Señales a favor de mirar un título para comprar. */
+export type GoodSignal = "retroceso" | "sobrevendida" | "potencial" | "consenso" | "barata" | "dividendo" | "tendencia";
+/** Cosas para tener en cuenta antes de comprar. */
+export type Caution = "sobrecomprada" | "bajista" | "enMaximos" | "cara" | "resultados";
+
+export type Research = {
+  /** % contra el máximo de 52 semanas (0 o negativo). */
+  fromHigh: number;
+  /** Dónde está dentro del rango de 52 semanas: 0 = mínimo, 100 = máximo. */
+  rangePos: number | null;
+  y1: number | null;
+  y5: number | null;
+  /** % contra el máximo de los últimos 5 años (cierres semanales). */
+  fromHigh5: number | null;
+  /** % contra la media de 200 ruedas. */
+  vsMa200: number | null;
+  /** Dividendo de 12 meses sobre el precio, en %. */
+  yld: number | null;
+  /** % que falta hasta el precio objetivo promedio de los analistas (con 3 o más analistas). */
+  upside: number | null;
+  good: GoodSignal[];
+  caution: Caution[];
+};
+
+/** Umbrales de las señales, en un solo lugar para poder explicarlos en la página. */
+export const RESEARCH_RULES = { dip: 15, rsiLow: 30, rsiHigh: 70, upside: 15, analysts: 5, buyRec: 2, cheapFpe: 15, dearFpe: 35, yld: 3, nearHigh: 3, earningsDays: 7 } as const;
+
+/**
+ * Indicadores y señales de un título para la pantalla «Investigación». Son reglas simples y a la
+ * vista (RESEARCH_RULES), no una recomendación: sirven para ordenar la lista y decidir qué mirar.
+ */
+export function research(x: ResearchIn): Research {
+  const R = RESEARCH_RULES;
+  const pct = (now: number, ref: number | null | undefined): number | null => (ref != null && ref > 0 && now > 0 ? Math.round((now / ref - 1) * 1000) / 10 : null);
+  const w = (x.weekly || []).filter((v): v is number => v != null && v > 0);
+  const back = (n: number): number | null => {
+    const all = x.weekly || [];
+    // n semanas atrás; si ese cierre falta, el anterior más cercano. Sin historia suficiente, null.
+    for (let i = all.length - 1 - n; i >= 0 && i >= all.length - 1 - n - 3; i--) if (all[i] != null && (all[i] as number) > 0) return all[i] as number;
+    return null;
+  };
+  const fromHigh = Math.min(0, pct(x.price, x.hi52) ?? 0);
+  const span = x.hi52 - x.lo52;
+  const rangePos = span > 0 ? Math.max(0, Math.min(100, Math.round(((x.price - x.lo52) / span) * 100))) : null;
+  const max5 = w.length >= 60 ? Math.max(...w, x.price) : null;
+  const vsMa200 = pct(x.price, x.ma200);
+  const yld = x.divTtm && x.divTtm > 0 && x.price > 0 ? Math.round((x.divTtm / x.price) * 1000) / 10 : null;
+  const f = x.fund || {};
+  const upside = f.tgt && (f.nAn ?? 0) >= 3 ? pct(f.tgt, x.price) : null;
+  const up = vsMa200 != null && vsMa200 > 0;
+  const good: GoodSignal[] = [];
+  const caution: Caution[] = [];
+  if (fromHigh <= -R.dip && up) good.push("retroceso");
+  if (x.rsi != null && x.rsi < R.rsiLow) good.push("sobrevendida");
+  if (upside != null && upside >= R.upside && (f.nAn ?? 0) >= R.analysts) good.push("potencial");
+  if (f.rec != null && f.rec <= R.buyRec && (f.nAn ?? 0) >= R.analysts) good.push("consenso");
+  if (f.fpe != null && f.fpe < R.cheapFpe) good.push("barata");
+  if (yld != null && yld >= R.yld) good.push("dividendo");
+  if (up && x.ma50 != null && x.ma200 != null && x.ma50 > x.ma200) good.push("tendencia");
+  if (x.rsi != null && x.rsi > R.rsiHigh) caution.push("sobrecomprada");
+  if (vsMa200 != null && vsMa200 < 0 && x.ma50 != null && x.ma200 != null && x.ma50 < x.ma200) caution.push("bajista");
+  if (fromHigh > -R.nearHigh) caution.push("enMaximos");
+  if (f.fpe != null && f.fpe > R.dearFpe) caution.push("cara");
+  if (x.earningsIn != null && x.earningsIn >= 0 && x.earningsIn <= R.earningsDays) caution.push("resultados");
+  return { fromHigh, rangePos, y1: pct(x.price, back(52)), y5: pct(x.price, back(260)), fromHigh5: max5 ? Math.min(0, pct(x.price, max5) ?? 0) : null, vsMa200, yld, upside, good, caution };
+}

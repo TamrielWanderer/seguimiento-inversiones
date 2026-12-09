@@ -27,7 +27,7 @@ import {
   type Theme,
   type ReactNode,
 } from "./ui";
-import { applySales, realizedBySale, receivedDividends, portfolioHistory, allocation, posKey, divFactor, depositResult, inflationOver, realReturn, compoundInflation, depositInOtherCurrency, xirr, positionFlows, realResultArs, dividendLedger, rebalance, alertHit, holdingsAt, salesOfYear, activeYears, guessPer, extraLiveValue, type PriceAlert, type DividendBook, type Flow, type Ccy, type Lot, type Sale, type Extra, type Env, type DivInfo } from "./calc";
+import { applySales, realizedBySale, receivedDividends, portfolioHistory, allocation, posKey, divFactor, depositResult, inflationOver, realReturn, compoundInflation, depositInOtherCurrency, xirr, positionFlows, realResultArs, dividendLedger, rebalance, alertHit, holdingsAt, salesOfYear, activeYears, guessPer, extraLiveValue, research, RESEARCH_RULES, type Fund, type Research, type GoodSignal, type Caution, type PriceAlert, type DividendBook, type Flow, type Ccy, type Lot, type Sale, type Extra, type Env, type DivInfo } from "./calc";
 import { interpretHoldings, type HoldingsParse } from "./tenencia";
 import { tr, setLang, readLang, monthShort, LANGS, type Lang } from "./i18n";
 import { DATOS } from "./datos.generado";
@@ -58,6 +58,10 @@ type Quote = {
   m1: number | null;
   m3: number | null;
   pts: Pt[];
+  /** RSI de 14 ruedas y medias móviles de 50 y 200 ruedas (para «Investigación»). */
+  rsi?: number;
+  ma50?: number;
+  ma200?: number;
   ccy?: "USD" | "AUD";
   asOf: string;
   /** Precio fuera de hora en Nueva York; chg es % contra el último cierre regular. */
@@ -115,6 +119,8 @@ export type Dataset = {
   ba: Record<string, BaQuote>;
   div: Record<string, DivRow>;
   earnings: Record<string, Earn>;
+  /** Datos fundamentales por título (P/E, precio objetivo de los analistas…), de la actualización completa. */
+  fund?: Record<string, Fund>;
   indices: IndexRow[];
   /** [sector, país] por título */
   meta?: Record<string, [string, string]>;
@@ -204,7 +210,7 @@ const TABS: { value: MainTab; label: string; short: string }[] = [
   { value: "divs", label: "Dividendos", short: "Dividendos" },
   { value: "mercado", label: "Mercado y dólar", short: "Mercado" },
   { value: "plazo", label: "Plazo fijo y CD", short: "Plazo" },
-  { value: "analisis", label: "Noticias", short: "Noticias" },
+  { value: "analisis", label: "Investigación", short: "Investigar" },
   { value: "datos", label: "Importar y respaldo", short: "Datos" },
   { value: "info", label: "Ayuda", short: "Ayuda" },
 ];
@@ -2927,6 +2933,12 @@ export default function InversionesPage() {
   const [alOp, setAlOp] = useState<"gte" | "lte">("gte");
   const [alPrice, setAlPrice] = useState("");
   const [alErr, setAlErr] = useState("");
+  // Investigación
+  const [resView, setResView] = useState<"ideas" | "noticias">("ideas");
+  const [resScope, setResScope] = useState<"todos" | "lista" | "sin">("todos");
+  const [resSector, setResSector] = useState("");
+  const [resSignal, setResSignal] = useState<"" | GoodSignal>("");
+  const [resSym, setResSym] = useState("");
   // Resumen anual
   const [taxYear, setTaxYear] = useState("");
   const [taxMsg, setTaxMsg] = useState("");
@@ -3684,6 +3696,66 @@ export default function InversionesPage() {
   const isDemo = pf.active === "ejemplo";
   const pfName = tr(pf.list.find((p) => p.id === pf.active)?.name ?? MAIN_PORTFOLIO.name);
 
+  // ── Investigación: indicadores y señales de cada título del catálogo ───────
+  const goodLabel = (g: GoodSignal): string => ({
+    retroceso: tr("Retroceso en tendencia alcista"), sobrevendida: tr("Sobrevendida"), potencial: tr("Potencial según analistas"), consenso: tr("Consenso de compra"),
+    barata: tr("P/E bajo"), dividendo: tr("Buen dividendo"), tendencia: tr("Tendencia alcista"),
+  })[g];
+  const cautionLabel = (c: Caution): string => ({
+    sobrecomprada: tr("Sobrecomprada"), bajista: tr("Tendencia bajista"), enMaximos: tr("Cerca del máximo"), cara: tr("P/E alto"), resultados: tr("Presenta resultados pronto"),
+  })[c];
+  const daysTo = (iso: string): number => Math.round((Date.parse(`${iso}T12:00:00Z`) - Date.parse(`${todayIso}T12:00:00Z`)) / 86400000);
+  const researchAll = ORDER.map((sym) => {
+    const q = CATALOG[sym];
+    const e = D.earnings[sym];
+    const r = research({ price: q.price, hi52: q.hi52, lo52: q.lo52, rsi: q.rsi, ma50: q.ma50, ma200: q.ma200, divTtm: DIV[sym]?.ttm, weekly: D.hist?.series[sym], fund: D.fund?.[sym], earningsIn: e ? daysTo(e.date) : null });
+    return { sym, q, r, f: D.fund?.[sym] ?? null };
+  });
+  const resSectors = Array.from(new Set(ORDER.map((s) => D.meta?.[s]?.[0]).filter((x): x is string => Boolean(x)))).sort((a, b) => tr(a).localeCompare(tr(b), "es"));
+  const resRows = researchAll
+    .filter((x) => (resScope === "lista" ? followed.includes(x.sym) : resScope === "sin" ? !heldTickers.has(x.sym) : true))
+    .filter((x) => !resSector || D.meta?.[x.sym]?.[0] === resSector)
+    .filter((x) => !resSignal || x.r.good.includes(resSignal))
+    .sort((a, b) => b.r.good.length - a.r.good.length || a.r.caution.length - b.r.caution.length || a.r.fromHigh - b.r.fromHigh);
+  const resHasData = researchAll.some((x) => x.q.rsi != null);
+  const resPick = researchAll.find((x) => x.sym === resSym) ?? resRows[0] ?? null;
+  const resChart = (() => {
+    if (!resPick) return null;
+    const s = D.hist?.series[resPick.sym];
+    const pts = s && D.hist ? D.hist.weeks.map((w, i) => ({ w, v: s[i] })).filter((p): p is { w: string; v: number } => p.v != null) : [];
+    if (pts.length < 2) return chartOf(resPick.q);
+    const vals = pts.map((p) => p.v);
+    const lo = Math.min(...vals);
+    const hi = Math.max(...vals);
+    const pad = (hi - lo) * 0.08 || 1;
+    return { points: pts.map((p) => ({ label: `${monthShort(Number(p.w.slice(5, 7)) - 1)} ${p.w.slice(2, 4)}`, value: p.v })), floor: lo - pad, ceil: hi + pad };
+  })();
+  const num1 = (n: number | null | undefined, d = 1): string => (n == null ? "—" : formatDec(n, d));
+  /** Por qué aparece cada señal, con los números del título. */
+  const goodWhy = (g: GoodSignal, x: { sym: string; q: Quote; r: Research; f: Fund | null }): string => {
+    if (g === "retroceso") return tr("Está {0} debajo de su máximo de 52 semanas, pero sigue arriba de su media de 200 ruedas: una baja dentro de una tendencia que sube.", PCT(x.r.fromHigh, 1));
+    if (g === "sobrevendida") return tr("El RSI está en {0}: bajó mucho en poco tiempo. A veces anticipa un rebote y a veces es una mala noticia; mirá por qué cayó.", num1(x.q.rsi));
+    if (g === "potencial") return tr("El precio objetivo promedio de {0} analistas es {1}, {2} arriba del precio de hoy.", x.f?.nAn ?? 0, quotePx(x.sym, x.f?.tgt ?? 0), PCT(x.r.upside, 1));
+    if (g === "consenso") return tr("El consenso de los analistas es de compra ({0} en una escala de 1, compra fuerte, a 5, venta).", num1(x.f?.rec, 2));
+    if (g === "barata") return tr("Cotiza a {0} veces las ganancias estimadas para el próximo año, un múltiplo bajo. Puede ser una oportunidad o un negocio que el mercado ve en problemas.", num1(x.f?.fpe));
+    if (g === "dividendo") return tr("Paga {0} por año en dividendos al precio de hoy.", YLD(x.r.yld ?? 0, 1));
+    return tr("El precio está arriba de su media de 200 ruedas y la media de 50 está arriba de la de 200.");
+  };
+  const cautionWhy = (c: Caution, x: { sym: string; q: Quote; r: Research; f: Fund | null }): string => {
+    if (c === "sobrecomprada") return tr("El RSI está en {0}: subió mucho en poco tiempo y puede tomarse un respiro.", num1(x.q.rsi));
+    if (c === "bajista") return tr("El precio está debajo de su media de 200 ruedas y la media de 50 está debajo de la de 200: viene bajando.");
+    if (c === "enMaximos") return tr("Está a {0} de su máximo de 52 semanas: no hay descuento contra el último año.", PCT(x.r.fromHigh, 1));
+    if (c === "cara") return tr("Cotiza a {0} veces las ganancias estimadas: el precio ya descuenta mucho crecimiento.", num1(x.f?.fpe));
+    return tr("Presenta resultados el {0}: el precio puede moverse fuerte ese día.", fmtIso(D.earnings[x.sym]?.date, false));
+  };
+  const alertFromResearch = (sym: string) => {
+    if (!followed.includes(sym)) addToWatch(sym);
+    setAlTicker(sym);
+    setAlOp("lte");
+    setAlErr("");
+    setTab("calor");
+  };
+
   const lotForm = (
     <div className="inv-form">
       <div className="inv-form-grid">
@@ -4114,7 +4186,7 @@ export default function InversionesPage() {
       {tab === "calor" ? (
       <>
         {alertsBanner}
-        <Section heading={tr("Tu lista")} caption={tr("Estos títulos aparecen acá, en Dividendos y en Noticias. Los que tenés en cartera se agregan solos.")} actions={<Button label={tr("Volver a la lista inicial")} onClick={() => setWatch([...DEFAULT_WATCH])} />}>
+        <Section heading={tr("Tu lista")} caption={tr("Estos títulos aparecen acá, en Dividendos y en las noticias de Investigación. Los que tenés en cartera se agregan solos.")} actions={<Button label={tr("Volver a la lista inicial")} onClick={() => setWatch([...DEFAULT_WATCH])} />}>
           <WatchPicker followed={followed} held={heldTickers} onAdd={addToWatch} onRemove={removeFromWatch} />
         </Section>
         {followed.length > 0 ? (
@@ -4351,6 +4423,131 @@ export default function InversionesPage() {
       {tab === "plazo" ? <DepositCalculator mep={D.fx.mep.venta} todayIso={todayIso} /> : null}
 
       {tab === "analisis" ? (
+      <>
+        <Segmented options={[{ value: "ideas", label: tr("Oportunidades") }, { value: "noticias", label: tr("Noticias de tu lista") }]} value={resView} onChange={setResView} />
+        {resView === "ideas" ? (
+        <>
+          <Section heading={tr("Buscar oportunidades")} caption={tr("Todos los títulos del catálogo, con indicadores de precio y de valuación. Arriba quedan los que juntan más señales a favor. Tocá un encabezado para ordenar por esa columna y «Ver» para abrir la ficha con el detalle.")}>
+            {!resHasData ? <Callout tone="info">{tr("El RSI, las medias y los datos de los analistas aparecen con la próxima actualización de datos. Mientras tanto se ven los indicadores que salen del precio.")}</Callout> : null}
+            <div className="inv-inline-grid">
+              <Select label={tr("Mostrar")} options={[{ value: "todos", label: tr("Todo el catálogo") }, { value: "lista", label: tr("Solo mi lista") }, { value: "sin", label: tr("Lo que no tengo en cartera") }]} value={resScope} onChange={(v: string) => setResScope(v as typeof resScope)} />
+              <Select label={tr("Sector")} options={[{ value: "", label: tr("Todos los sectores") }, ...resSectors.map((x) => ({ value: x, label: tr(x) }))]} value={resSector} onChange={setResSector} />
+              <Select label={tr("Señal")} options={[{ value: "", label: tr("Cualquiera") }, ...(["retroceso", "sobrevendida", "potencial", "consenso", "barata", "dividendo", "tendencia"] as GoodSignal[]).map((g) => ({ value: g, label: goodLabel(g) }))]} value={resSignal} onChange={(v: string) => setResSignal(v as typeof resSignal)} />
+            </div>
+            <Table
+              sortable
+              filterable
+              columns={[tr("Título"), tr("Nombre"), "", tr("A favor"), tr("Alertas"), tr("Precio"), tr("1 año"), tr("Del máximo"), "RSI", tr("P/E est."), tr("Potencial"), tr("Dividendo")]}
+              align={["start", "start", "start", "end", "end", "end", "end", "end", "end", "end", "end", "end"]}
+              rows={resRows.map((x) => [
+                x.sym, x.q.name.length > 26 ? `${x.q.name.slice(0, 25)}…` : x.q.name,
+                <Button key="ver" label={tr("Ver")} onClick={() => { setResSym(x.sym); document.getElementById("inv-ficha")?.scrollIntoView({ behavior: "smooth", block: "start" }); }} />,
+                { text: String(x.r.good.length), tone: x.r.good.length ? "success" as const : undefined },
+                String(x.r.caution.length),
+                quotePx(x.sym, x.q.price), { text: PCT(x.r.y1, 1), tone: tone(x.r.y1) },
+                PCT(x.r.fromHigh, 1),
+                x.q.rsi != null ? { text: num1(x.q.rsi), tone: x.q.rsi < RESEARCH_RULES.rsiLow ? "success" as const : x.q.rsi > RESEARCH_RULES.rsiHigh ? "danger" as const : undefined } : "—",
+                num1(x.f?.fpe),
+                x.r.upside != null ? { text: PCT(x.r.upside, 1), tone: tone(x.r.upside) } : "—",
+                x.r.yld != null ? YLD(x.r.yld, 1) : "—",
+              ])}
+            />
+            <p className="inv-hint">{tr("Son reglas simples sobre datos públicos de Yahoo Finance, para decidir qué mirar. No son una recomendación de compra.")}</p>
+          </Section>
+          {resPick ? (
+          <Section id="inv-ficha" heading={`${resPick.sym} · ${resPick.q.name}`} caption={[D.meta?.[resPick.sym]?.[0], D.meta?.[resPick.sym]?.[1]].filter(Boolean).map((x) => tr(x as string)).join(" · ") || undefined}>
+            <div className="inv-inline-grid">
+              <Select label={tr("Título")} options={ORDER.map((s) => ({ value: s, label: `${s} · ${CATALOG[s].name}` }))} value={resPick.sym} onChange={setResSym} />
+            </div>
+            <Metrics metrics={[
+              { value: quotePx(resPick.sym, resPick.q.price), label: tr("Precio"), detail: tr("Hoy {0}", PCT(resPick.q.chg)), tone: tone(resPick.q.chg) },
+              { value: PCT(resPick.r.y1, 1), label: tr("1 año"), detail: tr("3 meses {0}", PCT(resPick.q.m3, 1)), tone: tone(resPick.r.y1) },
+              { value: PCT(resPick.r.y5, 1), label: tr("5 años"), detail: resPick.r.fromHigh5 != null ? tr("{0} contra el máximo de 5 años", PCT(resPick.r.fromHigh5, 1)) : undefined, tone: tone(resPick.r.y5) },
+              { value: PCT(resPick.r.fromHigh, 1), label: tr("Contra el máximo de 52 semanas"), detail: tr("Rango {0} a {1}", quotePx(resPick.sym, resPick.q.lo52), quotePx(resPick.sym, resPick.q.hi52)) },
+            ]} />
+            {resChart ? <LineChart points={resChart.points} floor={resChart.floor} ceiling={resChart.ceil} unit={quoteCcyOf(resPick.sym) === "AUD" ? "A$" : "USD"} format={(v: number) => formatDec(v)} labels={[`${resPick.sym} · ${resPick.q.name}`]} /> : null}
+            <Grid columns={2}>
+              <Section heading={tr("A favor")}>
+                {resPick.r.good.length ? (
+                  <ul className="inv-signals">{resPick.r.good.map((g) => <li key={g} className="inv-signal-good"><b>{goodLabel(g)}.</b> {goodWhy(g, resPick)}</li>)}</ul>
+                ) : <p className="inv-hint">{tr("Hoy no cumple ninguna de las señales de compra.")}</p>}
+              </Section>
+              <Section heading={tr("Para tener en cuenta")}>
+                {resPick.r.caution.length ? (
+                  <ul className="inv-signals">{resPick.r.caution.map((c) => <li key={c} className="inv-signal-caution"><b>{cautionLabel(c)}.</b> {cautionWhy(c, resPick)}</li>)}</ul>
+                ) : <p className="inv-hint">{tr("Ninguna de las alertas habituales.")}</p>}
+              </Section>
+            </Grid>
+            <Grid columns={2}>
+              <Section heading={tr("Precio y tendencia")}>
+                <Properties items={[
+                  { label: "RSI (14)", value: num1(resPick.q.rsi) },
+                  { label: tr("Media de 50 ruedas"), value: resPick.q.ma50 != null ? quotePx(resPick.sym, resPick.q.ma50) : "—" },
+                  { label: tr("Media de 200 ruedas"), value: resPick.q.ma200 != null ? `${quotePx(resPick.sym, resPick.q.ma200)} (${PCT(resPick.r.vsMa200, 1)})` : "—" },
+                  { label: tr("Lugar en el rango de 52 semanas"), value: resPick.r.rangePos != null ? `${resPick.r.rangePos} %` : "—" },
+                  { label: tr("1 mes"), value: PCT(resPick.q.m1, 1) },
+                  ...(resPick.f?.beta != null ? [{ label: "Beta", value: num1(resPick.f.beta, 2) }] : []),
+                  ...(D.earnings[resPick.sym] ? [{ label: tr("Próximos resultados"), value: `${fmtIso(D.earnings[resPick.sym].date)}${D.earnings[resPick.sym].estimate ? tr(" (estimado)") : ""}` }] : []),
+                  ...(() => {
+                    const b = BA[resPick.sym];
+                    if (!b) return [];
+                    const imp = b.ratio && resPick.q.price ? (b.price * b.ratio) / resPick.q.price : null;
+                    return [
+                      { label: b.symbol, value: `${PESOS(b.price, b.price % 1 === 0 ? 0 : 2)} (${PCT(b.chg)})` },
+                      ...(imp ? [{ label: tr("Dólar implícito"), value: `${PESOS(imp, 0)} (${tr("{0} contra el MEP", PCT((imp / MEP_VENTA - 1) * 100, 1))})` }] : []),
+                    ];
+                  })(),
+                ]} />
+              </Section>
+              <Section heading={tr("Valuación y analistas")}>
+                {resPick.f || resPick.r.yld != null ? (
+                  <Properties items={[
+                    ...(resPick.f?.pe != null ? [{ label: tr("P/E (últimos 12 meses)"), value: num1(resPick.f.pe) }] : []),
+                    ...(resPick.f?.fpe != null ? [{ label: tr("P/E estimado"), value: num1(resPick.f.fpe) }] : []),
+                    ...(resPick.f?.pb != null ? [{ label: tr("Precio sobre valor libro"), value: num1(resPick.f.pb, 2) }] : []),
+                    ...(resPick.f?.mcap != null ? [{ label: tr("Capitalización"), value: tr("{0} millones", `${quoteCcyOf(resPick.sym) === "AUD" ? "A$" : "USD"} ${formatDec(resPick.f.mcap / 1e6, 0)}`) }] : []),
+                    ...(resPick.f?.rg != null ? [{ label: tr("Crecimiento de ventas (interanual)"), value: PCT(resPick.f.rg, 1) }] : []),
+                    ...(resPick.f?.eg != null ? [{ label: tr("Crecimiento de ganancias (interanual)"), value: PCT(resPick.f.eg, 1) }] : []),
+                    ...(resPick.f?.pm != null ? [{ label: tr("Margen neto"), value: `${num1(resPick.f.pm)} %` }] : []),
+                    ...(resPick.f?.tgt != null ? [{ label: tr("Precio objetivo promedio"), value: `${quotePx(resPick.sym, resPick.f.tgt)} (${tr("{0} analistas", resPick.f.nAn ?? 0)}${resPick.r.upside != null ? `, ${PCT(resPick.r.upside, 1)}` : ""})` }] : []),
+                    ...(resPick.f?.rec != null ? [{ label: tr("Consenso (1 compra fuerte a 5 venta)"), value: num1(resPick.f.rec, 2) }] : []),
+                    ...(resPick.r.yld != null ? [{ label: tr("Dividendo"), value: `${YLD(resPick.r.yld, 1)} (${divAmt(resPick.sym, DIV[resPick.sym]?.ttm ?? 0, 2)} ${tr("en 12 meses")})` }] : []),
+                  ]} />
+                ) : <p className="inv-hint">{tr("Sin datos de valuación para este título (por ejemplo, los fondos cotizados no tienen).")}</p>}
+              </Section>
+            </Grid>
+            {D.notes.tickers[resPick.sym]?.news.length ? (
+              <Section heading={tr("Noticias")}>
+                <ul className="inv-news-list">
+                  {D.notes.tickers[resPick.sym].news.map((n) => (
+                    <li key={n.href}>
+                      <a href={safeHref(n.href)} target="_blank" rel="noopener noreferrer">{n.title}</a>
+                      <small>{[n.site, n.date].filter(Boolean).join(", ")}</small>
+                    </li>
+                  ))}
+                </ul>
+              </Section>
+            ) : null}
+            <div className="inv-row">
+              {!followed.includes(resPick.sym) ? <Button label={tr("Agregar a mi lista")} variant="primary" onClick={() => addToWatch(resPick.sym)} /> : null}
+              <Button label={tr("Avisarme si baja de precio")} onClick={() => alertFromResearch(resPick.sym)} />
+              <a className="inv-link" href={`https://finance.yahoo.com/quote/${encodeURIComponent(resPick.sym)}`} target="_blank" rel="noopener noreferrer">{tr("Ver en Yahoo Finance")}</a>
+            </div>
+          </Section>
+          ) : null}
+          <Section heading={tr("Cómo leer las señales")} collapsible defaultOpen={false}>
+            <ol className="inv-help">
+              <li><b>{tr("Retroceso en tendencia alcista.")}</b>{tr(" Bajó {0} % o más desde su máximo de 52 semanas, pero sigue arriba de su media de 200 ruedas.", RESEARCH_RULES.dip)}</li>
+              <li><b>{tr("Sobrevendida y sobrecomprada.")}</b>{tr(" El RSI mide qué tan fuerte fue el último movimiento, de 0 a 100. Debajo de {0} suele marcar una baja exagerada; arriba de {1}, una suba exagerada.", RESEARCH_RULES.rsiLow, RESEARCH_RULES.rsiHigh)}</li>
+              <li><b>{tr("Potencial según analistas.")}</b>{tr(" El precio objetivo promedio está {0} % o más arriba del precio de hoy, con al menos {1} analistas. Los objetivos se equivocan seguido: tomalos como una opinión.", RESEARCH_RULES.upside, RESEARCH_RULES.analysts)}</li>
+              <li><b>{tr("P/E bajo y P/E alto.")}</b>{tr(" El precio dividido por las ganancias estimadas del próximo año. Debajo de {0} se marca como bajo y arriba de {1} como alto; conviene compararlo con empresas del mismo sector.", RESEARCH_RULES.cheapFpe, RESEARCH_RULES.dearFpe)}</li>
+              <li><b>{tr("Buen dividendo.")}</b>{tr(" Los dividendos de los últimos 12 meses son {0} % o más del precio de hoy.", RESEARCH_RULES.yld)}</li>
+              <li><b>{tr("Tendencia.")}</b>{tr(" Alcista si el precio está arriba de la media de 200 ruedas y la media de 50 arriba de la de 200; bajista si es al revés.")}</li>
+            </ol>
+            <p className="inv-hint">{tr("Los precios se actualizan cada 30 minutos con el mercado abierto. Los datos de valuación y de los analistas, dos veces por día.")}</p>
+          </Section>
+        </>
+        ) : (
         followed.length === 0 ? (
           <div className="inv-empty"><strong>{tr("Tu lista está vacía")}</strong>{tr("Agregá títulos en Seguimiento para ver sus noticias.")}</div>
         ) : (
@@ -4382,6 +4579,8 @@ export default function InversionesPage() {
             })}
           </div>
         )
+        )}
+      </>
       ) : null}
 
       {tab === "datos" ? (

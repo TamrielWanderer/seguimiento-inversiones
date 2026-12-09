@@ -314,3 +314,61 @@ test("bonos: BYMA es la fuente principal, data912 el respaldo y, si fallan las d
   assert.equal(mercado.bonds.asOf, "2026-12-09T15:00:00.000Z");
   assert.ok(lines.some((l) => l.includes("3 símbolos con precio")));
 });
+
+test("investigación: RSI y medias móviles de la serie diaria", async () => {
+  const { technicals } = await import("./calculos.mjs");
+  const up = Array.from({ length: 260 }, (_, i) => ({ close: 100 + i }));
+  const t = technicals(up);
+  assert.equal(t.rsi, 100);                       // solo subas
+  assert.equal(t.ma50, (359 + 310) / 2);          // promedio de los últimos 50 cierres
+  assert.equal(t.ma200, (359 + 160) / 2);
+  const down = technicals(Array.from({ length: 60 }, (_, i) => ({ close: 200 - i })));
+  assert.equal(down.rsi, 0);
+  assert.equal(down.ma200, null);                 // sin 200 ruedas no hay media
+  assert.equal(technicals(Array.from({ length: 40 }, () => ({ close: 10 }))).rsi, 50);
+  // Sube 2 y baja 1, alternando: ganancia media = 2 × pérdida media → RSI cerca de 66,7
+  let c = 100;
+  const zig = Array.from({ length: 300 }, (_, i) => ({ close: (c += i % 2 ? -1 : 2) }));
+  assert.ok(Math.abs(technicals(zig).rsi - 66.7) < 3);
+  assert.deepEqual(technicals([]), { rsi: null, ma50: null, ma200: null });
+});
+
+test("investigación: fundamentales de quoteSummary, solo números con sentido", async () => {
+  const { fundamentalsFromSummary } = await import("./calculos.mjs");
+  const f = fundamentalsFromSummary({
+    summaryDetail: { trailingPE: 31.234, forwardPE: 27.96, marketCap: 3.1e12, beta: 1.21 },
+    defaultKeyStatistics: { priceToBook: 45.678, profitMargins: 0.2431 },
+    financialData: { targetMeanPrice: 380.555, numberOfAnalystOpinions: 38, recommendationMean: 1.9, revenueGrowth: 0.061, earningsGrowth: -0.123 },
+  });
+  assert.deepEqual(f, { pe: 31.2, fpe: 28, pb: 45.68, tgt: 380.56, nAn: 38, rec: 1.9, mcap: 3.1e12, beta: 1.21, rg: 6.1, eg: -12.3, pm: 24.3 });
+  // P/E negativo o infinito no se guarda; un objetivo sin cantidad de analistas tampoco
+  assert.deepEqual(fundamentalsFromSummary({ summaryDetail: { trailingPE: -4, forwardPE: Infinity }, financialData: { targetMeanPrice: 10, recommendationMean: 2 } }), null);
+  assert.equal(fundamentalsFromSummary(null), null);
+  assert.equal(fundamentalsFromSummary({ calendarEvents: {} }), null);
+});
+
+test("investigación: la actualización guarda indicadores y fundamentales, y la rápida los conserva", async () => {
+  const { actualizar } = await import("./actualizar.mjs");
+  const quotes = series("2025-06-02", 260);
+  const chart = { meta: { exchangeTimezoneName: "America/New_York" }, quotes };
+  let summaries = 0;
+  const src = {
+    chart: async () => chart,
+    summary: async () => { summaries++; return { calendarEvents: {}, summaryDetail: { forwardPE: 12 }, financialData: { targetMeanPrice: 500, numberOfAnalystOpinions: 10 } }; },
+    news: async () => ({ news: [] }), quotes: async () => [], dolares: async () => { throw new Error("x"); },
+    mepHist: async () => [], inflacion: async () => [], plazoFijo: async () => [], bonos: async () => [],
+  };
+  const catalogo = { titulos: [{ ticker: "AAA", nombre: "A", moneda: "USD" }, { ticker: "SPY", nombre: "ETF", moneda: "USD" }], indices: [], seguidosPorDefecto: ["AAA"] };
+  const now = new Date(quotes.at(-1).date.getTime() + 3600000);
+  const full = (await actualizar({ src, catalogo, prev: {}, now, log: () => {} })).mercado;
+  assert.equal(full.catalog.AAA.rsi, 100);
+  assert.ok(full.catalog.AAA.ma200 > 0 && full.catalog.AAA.ma50 > full.catalog.AAA.ma200);
+  assert.deepEqual(full.fund, { AAA: { fpe: 12, tgt: 500, nAn: 10 } });   // el ETF no lleva fundamentales
+  assert.equal(summaries, 1);
+  const fast = (await actualizar({ src, catalogo, prev: full, now, log: () => {}, rapido: true })).mercado;
+  assert.equal(summaries, 1);                                              // la rápida no vuelve a pedirlos
+  assert.deepEqual(fast.fund, full.fund);
+  const { dataset } = buildDataset(catalogo, fast, {});
+  assert.deepEqual(dataset.fund, full.fund);
+  assert.equal(dataset.catalog.AAA.rsi, 100);
+});

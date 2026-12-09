@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { armar, FILES, readJson } from "./armar.mjs";
-import { quoteFromChart, dividendsFromChart, applyCalendarEvents, indexFromChart, fxFromDolarApi, mepHistory, inflationSeries, bankRates, extendedFromQuote, isoInTz, newsFromSearch, newsKeywords, baQuoteFromChart, isAmbiguousTicker, weekAxis, weeklySeries, mergeDivHist, impliedRatio, bondPanel, bymaPanel } from "./calculos.mjs";
+import { quoteFromChart, dividendsFromChart, applyCalendarEvents, indexFromChart, fxFromDolarApi, mepHistory, inflationSeries, bankRates, extendedFromQuote, isoInTz, newsFromSearch, newsKeywords, baQuoteFromChart, isAmbiguousTicker, weekAxis, weeklySeries, mergeDivHist, impliedRatio, bondPanel, bymaPanel, technicals, fundamentalsFromSummary } from "./calculos.mjs";
 
 const DAY = 86400000;
 const args = process.argv.slice(2);
@@ -32,7 +32,8 @@ async function realSources() {
   };
   return {
     chart: (sym, days = 400) => yf.chart(sym, { period1: new Date(Date.now() - days * DAY), interval: "1d", events: "div" }),
-    calendar: async (sym) => (await yf.quoteSummary(sym, { modules: ["calendarEvents"] })).calendarEvents ?? null,
+    // Un solo pedido por título: fechas de dividendos y resultados, y los datos fundamentales de «Investigación».
+    summary: (sym) => yf.quoteSummary(sym, { modules: ["calendarEvents", "summaryDetail", "defaultKeyStatistics", "financialData"] }, { validateResult: false }),
     news: (sym) => yf.search(sym, { quotesCount: 0, newsCount: 20 }),
     quotes: (syms) => yf.quote(syms, {}, { validateResult: false }),
     dolares: () => getJson("https://dolarapi.com/v1/dolares"),
@@ -67,7 +68,7 @@ function sampleSources(dir) {
   };
   return {
     chart: async (sym) => load(`chart_${sym}`),
-    calendar: async (sym) => cal(load(`cal_${sym}`)),
+    summary: async (sym) => ({ calendarEvents: cal(load(`cal_${sym}`)), ...(fs.existsSync(file(`fund_${sym}`)) ? load(`fund_${sym}`) : {}) }),
     news: async (sym) => {
       const r = load(`news_${sym}`);
       for (const n of r.news || []) n.providerPublishTime = new Date(n.providerPublishTime);
@@ -112,10 +113,15 @@ export async function actualizar({ src, catalogo, prev, now = new Date(), log = 
   const catalog = {};
   const div = {};
   const earnings = {};
+  // Datos fundamentales (P/E, precio objetivo de los analistas…): los trae la corrida completa.
+  const fund = {};
+  const keepFund = (sym) => { if (prev.fund?.[sym]) fund[sym] = prev.fund[sym]; };
   await pool(catalogo.titulos, 4, async (t) => {
     try {
       const chart = await src.chart(t.yahoo || t.ticker, days);
       const { row, tz, bars } = quoteFromChart(chart, { name: t.nombre, ccy: t.moneda });
+      // RSI y medias de 50 y 200 ruedas, para «Investigación». Sin historia suficiente no se guardan.
+      for (const [k, v] of Object.entries(technicals(bars))) if (v != null) row[k] = v;
       const before = prev.catalog?.[t.ticker];
       // Nunca retroceder: si Yahoo devuelve una rueda más vieja que la que ya teníamos, queda la que teníamos.
       catalog[t.ticker] = before?.asOf > row.asOf ? { ...before, name: t.nombre } : row;
@@ -133,15 +139,19 @@ export async function actualizar({ src, catalogo, prev, now = new Date(), log = 
           d.lastPay = oldDiv.lastPay ?? null;
         }
         if (prev.earnings?.[t.ticker]?.date >= todayBA) earnings[t.ticker] = prev.earnings[t.ticker];
+        keepFund(t.ticker);
       } else if (!NOT_COMPANY.test(t.ticker) || d.n12 > 0) {
         try {
-          const cal = await src.calendar(t.yahoo || t.ticker);
-          const r = applyCalendarEvents(d, cal, todayBA);
+          const sum = await src.summary(t.yahoo || t.ticker);
+          const r = applyCalendarEvents(d, sum?.calendarEvents ?? null, todayBA);
           d = r.div;
           if (r.earnings && !NOT_COMPANY.test(t.ticker)) earnings[t.ticker] = r.earnings;
+          const f = NOT_COMPANY.test(t.ticker) ? null : fundamentalsFromSummary(sum);
+          if (f) fund[t.ticker] = f; else if (!NOT_COMPANY.test(t.ticker)) keepFund(t.ticker);
         } catch (e) {
-          // calendarEvents es opcional: sin él no hay fechas de pago ni de resultados
+          // quoteSummary es opcional: sin él no hay fechas de pago ni de resultados, y quedan los fundamentales anteriores
           if (prev.earnings?.[t.ticker]?.date >= todayBA) earnings[t.ticker] = prev.earnings[t.ticker];
+          keepFund(t.ticker);
         }
       }
       div[t.ticker] = d;
@@ -151,6 +161,7 @@ export async function actualizar({ src, catalogo, prev, now = new Date(), log = 
       if (prevHist?.series?.[t.ticker]) series[t.ticker] = weeklySeries(weeks, [], { weeks: prevHist.weeks, values: prevHist.series[t.ticker] });
       if (prev.div?.[t.ticker]) div[t.ticker] = prev.div[t.ticker];
       if (prev.earnings?.[t.ticker]?.date >= todayBA) earnings[t.ticker] = prev.earnings[t.ticker];
+      keepFund(t.ticker);
     }
   });
 
@@ -330,6 +341,7 @@ export async function actualizar({ src, catalogo, prev, now = new Date(), log = 
     ba,
     div,
     earnings,
+    fund,
     indices,
     news,
     hist: { weeks, series },
@@ -338,7 +350,7 @@ export async function actualizar({ src, catalogo, prev, now = new Date(), log = 
   };
   const total = catalogo.titulos.length;
   const failed = catalogo.titulos.filter((t) => errors.some((e) => e.startsWith(`${t.ticker}:`))).length;
-  log(`Títulos: ${total - failed}/${total} actualizados. BYMA: ${Object.keys(ba).length}. Noticias: ${Object.keys(news).length} títulos. Errores: ${errors.length}.`);
+  log(`Títulos: ${total - failed}/${total} actualizados. Fundamentales: ${Object.keys(fund).length}. BYMA: ${Object.keys(ba).length}. Noticias: ${Object.keys(news).length} títulos. Errores: ${errors.length}.`);
   return { mercado, failed };
 }
 
