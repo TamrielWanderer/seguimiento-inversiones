@@ -28,6 +28,7 @@ import {
   type ReactNode,
 } from "./ui";
 import { applySales, realizedBySale, receivedDividends, portfolioHistory, allocation, posKey, divFactor, depositResult, inflationOver, realReturn, compoundInflation, depositInOtherCurrency, type Ccy, type Lot, type Sale, type Extra, type Env, type DivInfo } from "./calc";
+import { interpretHoldings, type HoldingsParse } from "./tenencia";
 import { tr, setLang, readLang, monthShort, LANGS, type Lang } from "./i18n";
 import { DATOS } from "./datos.generado";
 import { readMode, setMode, type Mode } from "./tema";
@@ -2246,7 +2247,7 @@ function sniffKind(name: string, buffer: ArrayBuffer | Uint8Array): "xlsx" | "xl
   return "unknown";
 }
 
-async function parseImportFile(name: string, buffer: ArrayBuffer | Uint8Array, catalog: Record<string, unknown>, ba: Record<string, unknown>): Promise<{ ok: boolean; error?: string; valid: { row: number; ticker: string; ccy: Ccy; qty: number; price: number; date: string }[]; errors: { row: number; ticker: string; market: string; qty: string; price: string; date: string; error: string }[]; headerRow?: number }> {
+async function parseImportFile(name: string, buffer: ArrayBuffer | Uint8Array, catalog: Record<string, unknown>, ba: Record<string, unknown>): Promise<{ ok: boolean; error?: string; valid: { row: number; ticker: string; ccy: Ccy; qty: number; price: number; date: string }[]; errors: { row: number; ticker: string; market: string; qty: string; price: string; date: string; error: string }[]; headerRow?: number; holdings?: HoldingsParse }> {
   try {
     const kind = sniffKind(name, buffer);
     let rows: unknown[][];
@@ -2256,6 +2257,8 @@ async function parseImportFile(name: string, buffer: ArrayBuffer | Uint8Array, c
     else {
       return { ok: false, error: tr("Ese archivo no parece un Excel o un CSV. Usá .xlsx, .xls o .csv, o descargá la plantilla."), valid: [], errors: [] };
     }
+    const holdings = interpretHoldings(rows, bymaSymbolMap());
+    if (holdings) return { ok: true, valid: [], errors: [], holdings };
     return interpretGrid(rows, catalog, ba);
   } catch (e) {
     const msg = e instanceof Error && e.message ? e.message : tr("No pude leer ese archivo.");
@@ -2373,6 +2376,33 @@ function buildTemplateCsv(): Uint8Array {
   return new TextEncoder().encode(String.fromCharCode(65279) + lines.join("\r\n") + "\r\n");
 }
 
+/** Símbolo de BYMA sin .BA (YPFD, CRES, MCD) → ticker del catálogo (YPF, CRESY, MCD). */
+function bymaSymbolMap(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [ticker, q] of Object.entries(BA)) if (q) out[q.symbol.replace(/\.BA$/, "").toUpperCase()] = ticker;
+  return out;
+}
+
+/** Tenencia del banco → compras (con fecha de hoy, porque el archivo no la trae) y otros activos. */
+function holdingsToPortfolio(h: HoldingsParse): { lots: Lot[]; extras: Extra[] } {
+  const today = todayIsoBA();
+  const stamp = Date.now();
+  const lots: Lot[] = h.positions.map((p, i) => ({ id: `ten-${stamp}-${i}-${p.ticker}`, ticker: p.ticker, qty: p.qty, price: p.price, date: today, ccy: p.ccy, ...(p.ced ? { ced: true } : {}) }));
+  const extras: Extra[] = h.others.map((o, i) => ({ id: `ten-${stamp}-x${i}`, name: o.name, kind: o.kind, ccy: o.ccy, cost: o.cost, value: o.value, date: today }));
+  return { lots, extras };
+}
+
+/** Suma otros activos; si ya hay uno con el mismo nombre y moneda, le actualiza el valor de hoy. */
+function mergeExtrasByName(current: Extra[], incoming: Extra[]): Extra[] {
+  const out = current.slice();
+  for (const x of incoming) {
+    const i = out.findIndex((e) => e.name === x.name && e.ccy === x.ccy);
+    if (i >= 0) out[i] = { ...out[i], value: x.value };
+    else out.push(x);
+  }
+  return out;
+}
+
 function lotsFromValid(valid: { ticker: string; ccy: Ccy; qty: number; price: number; date: string }[], idPrefix?: string): Lot[] {
   const prefix = idPrefix || "xls";
   return valid.map((v, i) => ({
@@ -2399,11 +2429,14 @@ function appendLots(current: Lot[], incoming: Lot[]): Lot[] {
 
 
 function ExcelImportPanel({
+  held,
   onAppend,
   onReplace,
 }: {
-  onAppend: (incoming: Lot[]) => void;
-  onReplace: (incoming: Lot[]) => void;
+  /** Cantidad que ya hay en la cartera por posición (posKey), para no duplicar una tenencia. */
+  held: Record<string, number>;
+  onAppend: (incoming: Lot[], extras?: Extra[]) => void;
+  onReplace: (incoming: Lot[], extras?: Extra[]) => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
@@ -2412,6 +2445,7 @@ function ExcelImportPanel({
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const [pending, setPending] = useState<{ valid: { row: number; ticker: string; ccy: Ccy; qty: number; price: number; date: string }[]; errors: { row: number; ticker: string; market: string; qty: string; price: string; date: string; error: string }[] } | null>(null);
+  const [holdings, setHoldings] = useState<HoldingsParse | null>(null);
   const [busy, setBusy] = useState(false);
   const [paste, setPaste] = useState("");
   const downloadTemplate = () => {
@@ -2432,6 +2466,8 @@ function ExcelImportPanel({
   };
 
   const previewGrid = (rows: unknown[][]) => {
+    const h = interpretHoldings(rows, bymaSymbolMap());
+    if (h) { setPending(null); setErr(""); setHoldings(h); return; }
     const parsed = interpretGrid(rows, CATALOG, BA);
     if (!parsed.ok && !parsed.valid.length && !parsed.errors.length) {
       setPending(null);
@@ -2461,6 +2497,7 @@ function ExcelImportPanel({
     setErr("");
     setMsg("");
     setPending(null);
+    setHoldings(null);
     setSource(file.name);
     const reader = new FileReader();
     reader.onload = () => {
@@ -2473,6 +2510,7 @@ function ExcelImportPanel({
       void (async () => {
         const parsed = await parseImportFile(file.name, new Uint8Array(buf), CATALOG, BA);
         setBusy(false);
+        if (parsed.holdings) { setErr(""); setHoldings(parsed.holdings); return; }
         if (!parsed.ok && !parsed.valid.length && !parsed.errors.length) {
           setPending(null);
           setErr(parsed.error || tr("No pude leer ese archivo."));
@@ -2504,11 +2542,31 @@ function ExcelImportPanel({
     setMsg(mode === "add" ? tr("Se agregaron {0} a tu cartera. Las que ya estaban iguales no se duplicaron.", k) : tr("Tu cartera ahora tiene las {0} del archivo.", k));
   };
 
+  // Tenencia del banco: lo que ya está cargado con la misma cantidad no se vuelve a sumar.
+  const isHeld = (p: { ticker: string; ccy: Ccy; ced: boolean; qty: number }) => Math.abs((held[posKey(p)] ?? 0) - p.qty) < 1e-6;
+  const applyHoldings = (mode: "add" | "replace") => {
+    if (!holdings) return;
+    const picked = mode === "add" ? { ...holdings, positions: holdings.positions.filter((p) => !isHeld(p)) } : holdings;
+    const { lots: newLots, extras: newExtras } = holdingsToPortfolio(picked);
+    if (mode === "add") onAppend(newLots, newExtras);
+    else onReplace(newLots, newExtras);
+    const skipped = holdings.positions.length - picked.positions.length;
+    setHoldings(null);
+    setErr("");
+    setPaste("");
+    setShowPaste(false);
+    const k = tr("{0} títulos y {1} otros activos", newLots.length, newExtras.length);
+    setMsg((mode === "add" ? tr("Se agregaron {0} a tu cartera.", k) : tr("Tu cartera ahora tiene {0} del archivo.", k)) + (skipped ? " " + tr("{0} ya estaban cargados con la misma cantidad y no se duplicaron.", skipped) : ""));
+  };
+
   const nValid = pending?.valid.length ?? 0;
   const nErr = pending?.errors.length ?? 0;
+  const hNew = holdings ? holdings.positions.filter((p) => !isHeld(p)).length : 0;
+  const hTotal = holdings ? holdings.positions.length + holdings.others.length : 0;
+  const hNoCost = holdings ? [...holdings.positions, ...holdings.others].some((x) => !x.costKnown) : false;
 
   return (
-    <Section heading={tr("Importar compras desde Excel")} caption={tr("Acepta .xlsx, .xls y .csv. El archivo se lee en este dispositivo y no se sube a ningún lado.")}>
+    <Section heading={tr("Importar compras desde Excel")} caption={tr("Acepta .xlsx, .xls y .csv, con la plantilla de compras o con la tenencia que exporta tu banco (probado con Santander). El archivo se lee en este dispositivo y no se sube a ningún lado.")}>
       <input
         ref={fileRef}
         type="file"
@@ -2516,7 +2574,48 @@ function ExcelImportPanel({
         style={{ display: "none" }}
         onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; readFile(f); }}
       />
-      {!pending ? (
+      {holdings ? (
+        <>
+          <Callout tone={hTotal ? "info" : "warning"} lead={tr("{0}: es una tenencia (lo que tenés hoy), con {1} títulos y {2} otros activos.", source, holdings.positions.length, holdings.others.length)}>
+            {tr("El archivo no trae las fechas de compra: todo se carga con la fecha de hoy y el costo sale del monto actual menos el resultado que informa el banco. Después podés editar cada compra para ponerle su fecha real.")}
+            {hNoCost ? " " + tr("Donde el banco no informa el resultado, se toma el precio de hoy como costo.") : ""}
+          </Callout>
+          {holdings.positions.length ? (
+            <Section heading={tr("Acciones y CEDEARs")}>
+              <Table
+                columns={[tr("Fila"), tr("Símbolo"), tr("Título"), tr("Moneda"), tr("Cantidad"), tr("Costo por unidad"), tr("Estado")]}
+                align={["end", "start", "start", "start", "end", "end", "start"]}
+                rows={holdings.positions.map((p) => [String(p.row), p.symbol, p.ticker, p.ccy, qtyText(p.qty), nativeMoney(p.ccy, p.price),
+                  isHeld(p) ? { text: tr("Ya está en tu cartera"), tone: "warning" as const } : p.costKnown ? tr("Se agrega") : { text: tr("Sin costo: se usa el precio de hoy"), tone: "warning" as const }])}
+              />
+            </Section>
+          ) : null}
+          {holdings.others.length ? (
+            <Section heading={tr("Van a «Otros activos»")} caption={tr("Bonos, letras y títulos que esta página no sigue: se cargan con lo que costaron y lo que valen hoy. El valor lo actualizás vos, o volviendo a importar la tenencia.")}>
+              <Table
+                columns={[tr("Fila"), tr("Nombre"), tr("Tipo"), tr("Moneda"), tr("Lo que pusiste"), tr("Lo que vale hoy")]}
+                align={["end", "start", "start", "start", "end", "end"]}
+                rows={holdings.others.map((o) => [String(o.row), o.name, tr(o.kind), o.ccy, o.costKnown ? nativeMoney(o.ccy, o.cost) : { text: nativeMoney(o.ccy, o.cost), tone: "warning" as const }, nativeMoney(o.ccy, o.value)])}
+              />
+            </Section>
+          ) : null}
+          {holdings.errors.length ? (
+            <Section heading={tr("Filas con error")}>
+              <Table
+                columns={[tr("Fila"), tr("Lo que dice"), tr("Problema")]}
+                align={["end", "start", "start"]}
+                rows={holdings.errors.map((e) => [String(e.row), e.text, { text: tr(e.error), tone: "danger" as const }])}
+              />
+            </Section>
+          ) : null}
+          <div className="inv-row">
+            {hNew || holdings.others.length ? <Button label={tr("Agregar a mi cartera")} variant="primary" onClick={() => applyHoldings("add")} /> : null}
+            {hTotal ? <Button label={tr("Reemplazar toda mi cartera")} onClick={() => applyHoldings("replace")} /> : null}
+            <Button label={tr("Cancelar")} onClick={() => { setHoldings(null); setErr(""); setMsg(""); }} />
+          </div>
+          {hTotal ? <p className="inv-hint">{tr("«Agregar» suma lo que falta y actualiza el valor de los otros activos que ya tenías con el mismo nombre. «Reemplazar» borra las compras, ventas y otros activos de esta cartera y deja solo lo del archivo.")}</p> : null}
+        </>
+      ) : !pending ? (
         <>
           <button
             type="button"
@@ -2590,7 +2689,7 @@ function ExcelImportPanel({
           </div>
         </>
       )}
-      {err && !pending ? <Callout tone="danger">{err}</Callout> : null}
+      {err && !pending && !holdings ? <Callout tone="danger">{err}</Callout> : null}
       {msg && !err ? <Callout tone="info">{msg}</Callout> : null}
     </Section>
   );
@@ -2915,6 +3014,7 @@ export default function InversionesPage() {
     };
   }, [lots, sales, extras, dataVer, lang]);
 
+  const heldQty = useMemo(() => Object.fromEntries(computed.positions.map((p) => [p.key, p.qty])), [computed]);
   const followed = ORDER.filter((s) => watch.includes(s) || computed.positions.some((p) => p.ticker === s));
   const heldTickers = new Set(computed.positions.map((p) => p.ticker));
 
@@ -3638,8 +3738,9 @@ export default function InversionesPage() {
       {tab === "datos" ? (
       <>
         <ExcelImportPanel
-          onAppend={(incoming) => { setLots((prev) => appendLots(prev, incoming)); setWatch((w) => ensureWatch(w, incoming)); }}
-          onReplace={(incoming) => { setLots(incoming); setSales([]); setWatch((w) => ensureWatch(w, incoming)); }}
+          held={heldQty}
+          onAppend={(incoming, xs) => { setLots((prev) => appendLots(prev, incoming)); if (xs) setExtras((prev) => mergeExtrasByName(prev, xs)); setWatch((w) => ensureWatch(w, incoming)); }}
+          onReplace={(incoming, xs) => { setLots(incoming); setSales([]); if (xs) setExtras(xs); setWatch((w) => ensureWatch(w, incoming)); }}
         />
         <BackupPanel
           watch={watch}
