@@ -40,7 +40,7 @@ hay que volver a compilar y subir.
 
 ```
 npm install          # una vez
-npm run actualizar   # baja precios, dividendos, resultados, dólar y noticias (Yahoo, DolarApi, ArgentinaDatos, data912)
+npm run actualizar   # baja precios, dividendos, resultados, dólar y noticias (Yahoo, DolarApi, ArgentinaDatos, BYMA y, de respaldo, data912)
 npm run build        # arma dist/index.html y dist/datos.json
 npm run dev          # para probar cambios en http://localhost:5173
 npm run probar       # pruebas de los cálculos
@@ -91,7 +91,7 @@ solos a las 3 semanas, para que no queden viejos:
 - **Objetivos y rebalanceo**: en «Cartera» se pone el porcentaje objetivo de cada título y la página calcula cuánto comprar o vender para llegar, o cómo repartir plata nueva sin vender (`rebalance` en `src/calc.ts`).
 - **Alertas de precio**: en «Seguimiento», un aviso cuando un título sube o baja hasta un precio, en dólares o en pesos de BYMA. Se revisa al abrir la página o al llegar datos nuevos; no hay servidor, así que con la página cerrada no avisa.
 - **Resumen anual para impuestos**: al final de «Cartera», por año: resultado de las ventas, dividendos cobrados y tenencia al 31 de diciembre (estimada con el último cierre semanal y el dólar MEP de ese día), con descarga en Excel. Es una ayuda, no asesoramiento impositivo.
-- **Bonos, letras y ON con precio automático**: un «otro activo» puede llevar su símbolo de BYMA y la cantidad de nominales; el valor de hoy sale de los paneles públicos de data912 (`bonos` en `scripts/actualizar.mjs`, `bonds` en los datos). Si un día el precio no llega, queda el último valor cargado. Al importar la tenencia del banco, los bonos y letras que la página encuentra quedan enlazados solos.
+- **Bonos, letras y ON con precio automático**: un «otro activo» puede llevar su símbolo de BYMA y la cantidad de nominales; el valor de hoy sale de los paneles públicos de BYMA Open Data (`bonosByma` en `scripts/actualizar.mjs`, `bonds` en los datos), que es el propio mercado con unos 20 minutos de demora. Si un panel de BYMA falla o viene vacío se consulta el respaldo, data912 (`bonos`), y si también falla queda el último valor cargado. En `datos/mercado.json`, `bonds.via` dice de dónde salió cada panel en la última corrida (`byma`, `data912` o `anterior`). Al importar la tenencia del banco, los bonos y letras que la página encuentra quedan enlazados solos.
 - **Investigación**: la sección «Investigación» lista todos los títulos del catálogo con indicadores para buscar oportunidades de compra: distancia al máximo de 52 semanas, rendimiento de 1 y 5 años, RSI, medias de 50 y 200 ruedas, P/E, precio objetivo y consenso de los analistas, y dividendo. Cada título junta «señales a favor» y cosas «para tener en cuenta» con reglas simples y a la vista (`research` y `RESEARCH_RULES` en `src/calc.ts`); se puede filtrar por sector o por señal y abrir la ficha de cada uno. Los indicadores de precio salen de la serie diaria en cada actualización (`technicals` en `scripts/calculos.mjs`); la valuación y los analistas llegan en la corrida completa, en el mismo pedido a Yahoo que ya traía las fechas de dividendos (`fund` en los datos). No es una recomendación de compra. Las noticias de tu lista quedaron en la misma sección.
 - **La tenencia del banco**: en «Importar y respaldo» se puede arrastrar el Excel de «Tenencia de activos» que exporta el banco o el broker (probado con Santander). Las acciones y CEDEARs entran como compras con fecha de hoy y el costo que informa el banco; los bonos, letras y títulos que la página no sigue van a «Otros activos» (`src/tenencia.ts`).
 
@@ -149,7 +149,7 @@ modo son variables CSS al principio de `src/ui.css` (`:root` y `:root[data-theme
 ## Licencia
 
 Código bajo licencia MIT (ver `LICENSE`). Incluye React y qrcode-generator, también MIT. Los precios,
-dividendos y noticias pertenecen a sus fuentes (Yahoo Finance, DolarApi, ArgentinaDatos, data912) y no están
+dividendos y noticias pertenecen a sus fuentes (Yahoo Finance, DolarApi, ArgentinaDatos, BYMA, data912) y no están
 cubiertos por esta licencia.
 
 ## Seguridad y privacidad
