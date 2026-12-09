@@ -533,3 +533,43 @@ export type PriceAlert = { id: string; ticker: string; ba: boolean; op: "gte" | 
 /** ¿Se cumplió el aviso con el precio de ahora? Sin precio, no. */
 export const alertHit = (a: PriceAlert, current: number | null | undefined): boolean =>
   typeof current === "number" && current > 0 && (a.op === "gte" ? current >= a.price : current <= a.price);
+
+// ── Resumen anual (para la declaración de impuestos) ────────────────────────
+
+export type HoldingAt = { key: string; ticker: string; ccy: Ccy; ced: boolean; qty: number; costUsd: number; costArs: number };
+
+/** Lo que había en cartera al cierre de un día: compras hechas hasta ese día y todavía no vendidas, por posición. */
+export function holdingsAt(pieces: Piece[], iso: string, env: Env): HoldingAt[] {
+  const out = new Map<string, HoldingAt>();
+  for (const p of pieces) {
+    if (!p.lot.date || p.lot.date > iso) continue;
+    if (p.sale && (p.sale.date || "0000") <= iso) continue;
+    const key = posKey(p.lot);
+    const c = amounts(p.qty * p.lot.price + p.fee, p.lot.ccy, p.lot, env);
+    const h = out.get(key) ?? { key, ticker: p.lot.ticker, ccy: p.lot.ccy, ced: Boolean(p.lot.ced), qty: 0, costUsd: 0, costArs: 0 };
+    h.qty += p.qty; h.costUsd += c.usd; h.costArs += c.ars;
+    out.set(key, h);
+  }
+  return Array.from(out.values()).sort((a, b) => a.ticker.localeCompare(b.ticker) || a.key.localeCompare(b.key));
+}
+
+export type YearSales = { count: number; costUsd: number; proceedsUsd: number; pnlUsd: number; costArs: number; proceedsArs: number; pnlArs: number };
+
+/** Ventas de un año: lo cobrado, lo que había costado y el resultado, en dólares y en pesos de cada fecha. */
+export function salesOfYear(realized: Realized[], year: string): { rows: Realized[]; total: YearSales } {
+  const rows = realized.filter((r) => (r.sale.date || "").startsWith(year)).sort((a, b) => a.sale.date.localeCompare(b.sale.date));
+  const total: YearSales = { count: rows.length, costUsd: 0, proceedsUsd: 0, pnlUsd: 0, costArs: 0, proceedsArs: 0, pnlArs: 0 };
+  for (const r of rows) {
+    total.costUsd += r.costUsd; total.proceedsUsd += r.proceedsUsd; total.pnlUsd += r.pnlUsd;
+    total.costArs += r.costArs; total.proceedsArs += r.proceedsArs; total.pnlArs += r.pnlArs;
+  }
+  return { rows, total };
+}
+
+/** Años con algún movimiento (compra, venta o dividendo), del más nuevo al más viejo, hasta el año en curso. */
+export function activeYears(dates: string[], todayIso: string): string[] {
+  const ys = dates.filter((d) => /^\d{4}/.test(d)).map((d) => Number(d.slice(0, 4)));
+  const last = Number(todayIso.slice(0, 4));
+  const first = ys.length ? Math.min(...ys, last) : last;
+  return Array.from({ length: last - first + 1 }, (_, i) => String(last - i));
+}

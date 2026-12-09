@@ -90,6 +90,7 @@ solos a las 3 semanas, para que no queden viejos:
 - **Exportar a Excel**: en «Importar y respaldo», un .xlsx con compras, ventas, posiciones, otros activos y dividendos, o las compras en CSV. La página también recuerda guardar un respaldo si la cartera cambió y pasó más de un mes.
 - **Objetivos y rebalanceo**: en «Cartera» se pone el porcentaje objetivo de cada título y la página calcula cuánto comprar o vender para llegar, o cómo repartir plata nueva sin vender (`rebalance` en `src/calc.ts`).
 - **Alertas de precio**: en «Seguimiento», un aviso cuando un título sube o baja hasta un precio, en dólares o en pesos de BYMA. Se revisa al abrir la página o al llegar datos nuevos; no hay servidor, así que con la página cerrada no avisa.
+- **Resumen anual para impuestos**: al final de «Cartera», por año: resultado de las ventas, dividendos cobrados y tenencia al 31 de diciembre (estimada con el último cierre semanal y el dólar MEP de ese día), con descarga en Excel. Es una ayuda, no asesoramiento impositivo.
 - **La tenencia del banco**: en «Importar y respaldo» se puede arrastrar el Excel de «Tenencia de activos» que exporta el banco o el broker (probado con Santander). Las acciones y CEDEARs entran como compras con fecha de hoy y el costo que informa el banco; los bonos, letras y títulos que la página no sigue van a «Otros activos» (`src/tenencia.ts`).
 
 `datos/catalogo.json` guarda, por título, el **ratio** del CEDEAR o de la acción local
