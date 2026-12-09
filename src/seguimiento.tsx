@@ -3859,8 +3859,8 @@ export default function InversionesPage() {
             ))}
           </div>
         ) : null}
-        {alertsBanner}
         {tendersBanner}
+        {alertsBanner}
         {backupDue ? (
           <Callout tone="warning" lead={backupDays != null ? tr("Hace {0} días que no guardás un respaldo y la cartera cambió.", backupDays) : tr("Todavía no guardaste un respaldo de esta cartera.")}>
             {tr("Tus compras viven solo en este navegador: si se borran sus datos o cambiás de dispositivo, se pierden.")}
@@ -4174,8 +4174,8 @@ export default function InversionesPage() {
 
       {tab === "calor" ? (
       <>
-        {alertsBanner}
         {tendersBanner}
+        {alertsBanner}
         <Section heading={tr("Tu lista")} caption={tr("Estos títulos aparecen acá, en Dividendos y en Noticias. Los que tenés en cartera se agregan solos.")} actions={<Button label={tr("Volver a la lista inicial")} onClick={() => setWatch([...DEFAULT_WATCH])} />}>
           <WatchPicker followed={followed} held={heldTickers} onAdd={addToWatch} onRemove={removeFromWatch} />
         </Section>
