@@ -40,7 +40,7 @@ hay que volver a compilar y subir.
 
 ```
 npm install          # una vez
-npm run actualizar   # baja precios, dividendos, resultados, dólar, noticias y licitaciones (Yahoo, DolarApi, ArgentinaDatos, data912, argentina.gob.ar)
+npm run actualizar   # baja precios, dividendos, resultados, dólar, noticias y licitaciones (Yahoo, DolarApi, ArgentinaDatos, BYMA y, de respaldo, data912, argentina.gob.ar)
 npm run build        # arma dist/index.html y dist/datos.json
 npm run dev          # para probar cambios en http://localhost:5173
 npm run probar       # pruebas de los cálculos
@@ -92,7 +92,7 @@ solos a las 3 semanas, para que no queden viejos:
 - **Alertas de precio**: en «Seguimiento», un aviso cuando un título sube o baja hasta un precio, en dólares o en pesos de BYMA. Se revisa al abrir la página o al llegar datos nuevos; no hay servidor, así que con la página cerrada no avisa.
 - **Licitaciones del Tesoro**: la corrida completa lee la lista de noticias de la Secretaría de Finanzas en argentina.gob.ar y, cuando aparece un «Llamado a licitación» nuevo, saca de su página la fecha, el horario, la liquidación y los instrumentos (`scripts/licitaciones.mjs`, `tenders` en los datos). La página las muestra en «Mercado y dólar», avisa arriba de «Cartera» y «Seguimiento» hasta que tocás «Listo», y las baja como .ics para el calendario. Con la página cerrada no puede avisar (no hay servidor): para eso, «Actualizar y publicar» crea un *issue* en el repositorio por cada licitación nueva (`scripts/avisar.mjs`) y GitHub le manda el mail, y la notificación de su app, a quien sigue el repositorio. Si el sitio oficial no responde quedan las que ya se conocían. También se pueden cargar a mano en `datos/noticias.json`: `"licitaciones": [ { "date": "2026-12-11", "from": "10:00", "to": "15:00", "settle": "2026-12-15", "title": "…", "url": "https://…", "items": [ { "k": "LECAP", "due": "2027-02-16" }, { "k": "BONCER", "due": "2027-05-31", "sym": "TZXY7" } ] } ]`.
 - **Resumen anual para impuestos**: al final de «Cartera», por año: resultado de las ventas, dividendos cobrados y tenencia al 31 de diciembre (estimada con el último cierre semanal y el dólar MEP de ese día), con descarga en Excel. Es una ayuda, no asesoramiento impositivo.
-- **Bonos, letras y ON con precio automático**: un «otro activo» puede llevar su símbolo de BYMA y la cantidad de nominales; el valor de hoy sale de los paneles públicos de data912 (`bonos` en `scripts/actualizar.mjs`, `bonds` en los datos). Si un día el precio no llega, queda el último valor cargado. Al importar la tenencia del banco, los bonos y letras que la página encuentra quedan enlazados solos.
+- **Bonos, letras y ON con precio automático**: un «otro activo» puede llevar su símbolo de BYMA y la cantidad de nominales; el valor de hoy sale de los paneles públicos de BYMA Open Data (`bonosByma` en `scripts/actualizar.mjs`, `bonds` en los datos), que es el propio mercado con unos 20 minutos de demora. Si un panel de BYMA falla o viene vacío se consulta el respaldo, data912 (`bonos`), y si también falla queda el último valor cargado. En `datos/mercado.json`, `bonds.via` dice de dónde salió cada panel en la última corrida (`byma`, `data912` o `anterior`). Al importar la tenencia del banco, los bonos y letras que la página encuentra quedan enlazados solos.
 - **La tenencia del banco**: en «Importar y respaldo» se puede arrastrar el Excel de «Tenencia de activos» que exporta el banco o el broker (probado con Santander). Las acciones y CEDEARs entran como compras con fecha de hoy y el costo que informa el banco; los bonos, letras y títulos que la página no sigue van a «Otros activos» (`src/tenencia.ts`).
 
 `datos/catalogo.json` guarda, por título, el **ratio** del CEDEAR o de la acción local
@@ -149,7 +149,7 @@ modo son variables CSS al principio de `src/ui.css` (`:root` y `:root[data-theme
 ## Licencia
 
 Código bajo licencia MIT (ver `LICENSE`). Incluye React y qrcode-generator, también MIT. Los precios,
-dividendos y noticias pertenecen a sus fuentes (Yahoo Finance, DolarApi, ArgentinaDatos, data912) y no están
+dividendos y noticias pertenecen a sus fuentes (Yahoo Finance, DolarApi, ArgentinaDatos, BYMA, data912) y no están
 cubiertos por esta licencia.
 
 ## Seguridad y privacidad

@@ -46,7 +46,8 @@ light mode.
 
 - Prices update about every 30 minutes while markets are open, with a delay of roughly 15 minutes.
   Sources: Yahoo Finance, DolarApi, ArgentinaDatos (which republishes INDEC and BCRA figures) and
-  data912 (BYMA bonds, bills and corporate bonds).
+  BYMA Open Data (bonds, bills and corporate bonds, about 20 minutes delayed; if BYMA does not
+  answer, data912 is used as a backup).
 - Your portfolio is stored only in your browser. There are no accounts, no server and no cookies.
 - Nothing here is investment advice.
 
