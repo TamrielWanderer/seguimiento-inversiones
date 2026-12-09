@@ -1,6 +1,6 @@
 # Tu Cartera Lite · aplicación web
 
-Una página web común (React + TypeScript), sin Grok. Se compila en **un solo archivo**,
+Una página web común (React + TypeScript). Se compila en **un solo archivo**,
 `dist/index.html`, que trae adentro el código, los estilos y los datos del día.
 
 La cartera de cada persona (lista de títulos y compras) se guarda **solo en su navegador**.
@@ -23,8 +23,9 @@ WhatsApp o Drive. Se abre con doble clic en cualquier navegador, en la computado
 3. Pestaña **Actions → «Actualizar y publicar» → Run workflow** (la primera vez, a mano).
 4. En unos minutos queda en `https://TU-USUARIO.github.io/seguimiento-inversiones/`.
 
-Desde ahí, de lunes a viernes a las 18:40 (hora de Buenos Aires), GitHub baja precios, dólar y
-noticias, compila y publica solo. Mandá el link y listo. En el celular se puede «Agregar a la
+Desde ahí, de lunes a viernes, GitHub baja precios y dólar cada 30 minutos mientras los mercados
+están abiertos (y noticias y dividendos una vez por día), compila y publica solo. Los horarios
+están más abajo, en «Horarios y fuera de hora». Mandá el link y listo. En el celular se puede «Agregar a la
 pantalla de inicio» para usarla como una app.
 
 Si Yahoo no responde algún día, se publica igual con los datos anteriores y la etiqueta de
@@ -102,7 +103,7 @@ Los archivos son `public/manifest.webmanifest`, `public/sw.js` y los íconos.
 ```
 src/seguimiento.tsx   la página (pantallas)
 src/calc.ts           cálculos de la cartera: ventas, dividendos cobrados, historia (con pruebas)
-src/ui.tsx, ui.css    componentes propios (tablas, gráficos, tarjetas) que reemplazan a los de Grok
+src/ui.tsx, ui.css    componentes propios (tablas, gráficos, tarjetas)
 scripts/              descarga de datos (actualizar.mjs), cálculos y armado (armar.mjs)
 .github/workflows/    actualización y publicación automática en GitHub Pages
 ```
