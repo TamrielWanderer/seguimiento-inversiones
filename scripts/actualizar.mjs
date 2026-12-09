@@ -1,7 +1,7 @@
 // Baja cotizaciones, dividendos, resultados y dólar, y escribe datos/mercado.json.
 // Después arma los datos de la página (scripts/armar.mjs).
 //
-//   npm run actualizar                 -> datos reales (Yahoo Finance, DolarApi, ArgentinaDatos)
+//   npm run actualizar                 -> datos reales (Yahoo Finance, DolarApi, ArgentinaDatos, BYMA)
 //   node scripts/actualizar.mjs --muestra carpeta   -> usa respuestas guardadas (para probar sin red)
 //
 // Si un título falla, se conserva su último dato (con su fecha) y se anota en "errors".
@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { armar, FILES, readJson } from "./armar.mjs";
-import { quoteFromChart, dividendsFromChart, applyCalendarEvents, indexFromChart, fxFromDolarApi, mepHistory, inflationSeries, bankRates, extendedFromQuote, isoInTz, newsFromSearch, newsKeywords, baQuoteFromChart, isAmbiguousTicker, weekAxis, weeklySeries, mergeDivHist, impliedRatio, bondPanel } from "./calculos.mjs";
+import { quoteFromChart, dividendsFromChart, applyCalendarEvents, indexFromChart, fxFromDolarApi, mepHistory, inflationSeries, bankRates, extendedFromQuote, isoInTz, newsFromSearch, newsKeywords, baQuoteFromChart, isAmbiguousTicker, weekAxis, weeklySeries, mergeDivHist, impliedRatio, bondPanel, bymaPanel } from "./calculos.mjs";
 
 const DAY = 86400000;
 const args = process.argv.slice(2);
@@ -19,11 +19,11 @@ const MUESTRA = muestraIdx >= 0 ? path.resolve(args[muestraIdx + 1]) : null;
 async function realSources() {
   const { default: YahooFinance } = await import("yahoo-finance2");
   const yf = new YahooFinance({ suppressNotices: ["yahooSurvey"] });
-  const getJson = async (url) => {
+  const getJson = async (url, init = {}) => {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 30000);
     try {
-      const r = await fetch(url, { signal: ctrl.signal, headers: { "user-agent": "seguimiento-inversiones/3" } });
+      const r = await fetch(url, { ...init, signal: ctrl.signal, headers: { "user-agent": "seguimiento-inversiones/3", ...init.headers } });
       if (!r.ok) throw new Error(`HTTP ${r.status} en ${url}`);
       return await r.json();
     } finally {
@@ -39,7 +39,15 @@ async function realSources() {
     mepHist: () => getJson("https://api.argentinadatos.com/v1/cotizaciones/dolares/bolsa"),
     inflacion: () => getJson("https://api.argentinadatos.com/v1/finanzas/indices/inflacion"),
     plazoFijo: () => getJson("https://api.argentinadatos.com/v1/finanzas/tasas/plazoFijo"),
-    // Paneles de BYMA: arg_bonds (bonos), arg_notes (letras) y arg_corp (obligaciones negociables).
+    // Bonos, letras y ON. Principal: BYMA Open Data, los paneles públicos del propio mercado (unos 20
+    // minutos de demora). Una sola consulta por panel y de a una, que BYMA pide no pasar de una por segundo.
+    bonosByma: (panel) =>
+      getJson(`https://open.bymadata.com.ar/vanoms-be-core/rest/api/bymadata/free/${panel}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ excludeZeroPxAndQty: false, T0: false, T1: true, T2: false, page_size: 5000 }),
+      }),
+    // Respaldo: data912 (arg_bonds, arg_notes, arg_corp). Solo se consulta si BYMA falla o viene vacío.
     bonos: (panel) => getJson(`https://data912.com/live/${panel}`),
   };
 }
@@ -70,6 +78,8 @@ function sampleSources(dir) {
     mepHist: async () => load("mep_hist"),
     inflacion: async () => load("inflacion"),
     plazoFijo: async () => load("plazo_fijo"),
+    pausa: 0,
+    bonosByma: async (panel) => (fs.existsSync(file(`byma_${panel}`)) ? load(`byma_${panel}`) : []),
     bonos: async (panel) => (fs.existsSync(file(`bonos_${panel}`)) ? load(`bonos_${panel}`) : []),
   };
 }
@@ -249,23 +259,46 @@ export async function actualizar({ src, catalogo, prev, now = new Date(), log = 
   }
 
   // Bonos, letras y obligaciones negociables de BYMA, para valuar solos los «otros activos» que
-  // tengan símbolo. Cada panel que falle conserva los precios de la corrida anterior.
+  // tengan símbolo. Por cada panel: primero BYMA Open Data; si falla o viene vacío, el respaldo
+  // (data912); si también falla, se conservan los precios de la corrida anterior.
   const bondItems = {};
-  let bondPanels = 0;
-  for (const [panel, kind] of [["arg_corp", "O"], ["arg_notes", "L"], ["arg_bonds", "B"]]) {
-    try {
-      if (!src.bonos) throw new Error("sin fuente");
-      const got = bondPanel(await src.bonos(panel), kind);
+  const bondVia = {};
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const BOND_PANELS = [
+    { kind: "O", byma: "negociable-obligations", respaldo: "arg_corp" },
+    { kind: "L", byma: "lebacs", respaldo: "arg_notes" },
+    { kind: "B", byma: "public-bonds", respaldo: "arg_bonds" },
+  ];
+  for (const [i, p] of BOND_PANELS.entries()) {
+    const tryOne = async (fn, parse, panel) => {
+      if (!fn) throw new Error("sin fuente");
+      const got = parse(await fn(panel), p.kind);
       if (!Object.keys(got).length) throw new Error("panel vacío");
-      Object.assign(bondItems, got);
-      bondPanels++;
+      return got;
+    };
+    let got = null;
+    try {
+      if (i && (src.pausa ?? 1200) > 0) await wait(src.pausa ?? 1200);
+      got = await tryOne(src.bonosByma, bymaPanel, p.byma);
+      bondVia[p.kind] = "byma";
     } catch (e) {
-      for (const [sym, row] of Object.entries(prev.bonds?.items || {})) if (row?.[2] === kind && !bondItems[sym]) bondItems[sym] = row;
-      log(`Bonos (${panel}): sin datos nuevos (${e?.message || e}).`);
+      log(`Bonos (${p.byma}): BYMA sin datos (${e?.cause?.code || e?.cause?.message || e?.message || e}); pruebo el respaldo.`);
+      try {
+        got = await tryOne(src.bonos, bondPanel, p.respaldo);
+        bondVia[p.kind] = "data912";
+      } catch (e2) {
+        log(`Bonos (${p.respaldo}): respaldo sin datos (${e2?.message || e2}); quedan los precios anteriores.`);
+      }
+    }
+    if (got) Object.assign(bondItems, got);
+    else {
+      bondVia[p.kind] = "anterior";
+      for (const [sym, row] of Object.entries(prev.bonds?.items || {})) if (row?.[2] === p.kind && !bondItems[sym]) bondItems[sym] = row;
     }
   }
-  const bonds = Object.keys(bondItems).length ? { asOf: bondPanels ? now.toISOString() : prev.bonds?.asOf ?? null, items: bondItems } : null;
-  log(`Bonos, letras y ON: ${Object.keys(bondItems).length} símbolos con precio.`);
+  const bondFresh = Object.values(bondVia).some((v) => v !== "anterior");
+  const bonds = Object.keys(bondItems).length ? { asOf: bondFresh ? now.toISOString() : prev.bonds?.asOf ?? null, via: bondVia, items: bondItems } : null;
+  log(`Bonos, letras y ON: ${Object.keys(bondItems).length} símbolos con precio (ON: ${bondVia.O}, letras: ${bondVia.L}, bonos: ${bondVia.B}).`);
 
   // Control de ratios: si el precio deja de coincidir con el ratio cargado, puede haber cambiado.
   for (const t of catalogo.titulos) {

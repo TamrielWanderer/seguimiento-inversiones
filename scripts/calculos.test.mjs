@@ -256,3 +256,61 @@ test("bonos, letras y ON: panel de data912 a precios por símbolo", async () => 
   assert.deepEqual(bondPanel(null, "L"), {});
   assert.deepEqual(bondPanel({ error: "x" }, "L"), {});
 });
+
+test("bonos, letras y ON: panel de BYMA a precios por símbolo", async () => {
+  const { bymaPanel } = await import("./calculos.mjs");
+  const rows = [
+    { symbol: "AL30", settlementType: "2", trade: 87150.123456, closingPrice: 0, previousClosingPrice: 86000 },
+    { symbol: "AL30", settlementType: "1", trade: 0, closingPrice: 0, previousClosingPrice: 85900 },
+    { symbol: "gd30", settlementType: "1", trade: 90100, previousClosingPrice: 90000 },
+    { symbol: "GD30", settlementType: "2", trade: 90200, previousClosingPrice: 90000 },
+    { symbol: "SINOPERAR", settlementType: "2", trade: 0, closingPrice: 0, previousClosingPrice: 101.5 },
+    { symbol: "CERRADO", settlementType: "2", trade: 0, closingPrice: 55, previousClosingPrice: 50 },
+    { symbol: "NUEVO", settlementType: "2", trade: 12.5, previousClosingPrice: 0 },
+    { symbol: "ROTO", settlementType: "2", trade: 500, previousClosingPrice: 5 },
+    { symbol: "NADA", trade: 0, closingPrice: 0, previousClosingPrice: 0 },
+    { symbol: "MAL SIMBOLO", trade: 10 },
+    { symbol: "TEXTO", trade: "10" },
+    null,
+  ];
+  const want = {
+    AL30: [87150.1235, 1.34, "B"],
+    GD30: [90200, 0.22, "B"],
+    SINOPERAR: [101.5, null, "B"],
+    CERRADO: [55, 10, "B"],
+    NUEVO: [12.5, null, "B"],
+    ROTO: [500, null, "B"],
+  };
+  assert.deepEqual(bymaPanel(rows, "B"), want);
+  assert.deepEqual(bymaPanel({ content: {}, data: rows }, "B"), want);
+  assert.deepEqual(bymaPanel(null, "L"), {});
+  assert.deepEqual(bymaPanel({ error: "x" }, "L"), {});
+});
+
+test("bonos: BYMA es la fuente principal, data912 el respaldo y, si fallan las dos, queda lo anterior", async () => {
+  const { actualizar } = await import("./actualizar.mjs");
+  const asked = [];
+  const src = {
+    pausa: 0,
+    dolares: async () => [],
+    bonosByma: async (panel) => {
+      asked.push(`byma:${panel}`);
+      if (panel === "public-bonds") return { data: [{ symbol: "AL30", settlementType: "2", trade: 87000, previousClosingPrice: 86000 }] };
+      if (panel === "lebacs") throw new Error("HTTP 500");
+      return [];
+    },
+    bonos: async (panel) => {
+      asked.push(`data912:${panel}`);
+      if (panel === "arg_notes") return [{ symbol: "S16F7", c: 100.7, pct_change: 0.1 }];
+      throw new Error("HTTP 503");
+    },
+  };
+  const prev = { bonds: { asOf: "2026-12-01T00:00:00.000Z", items: { YMCXO: [1500, 0.5, "O"], AL30: [1, null, "B"], VIEJA: [9, null, "L"] } } };
+  const lines = [];
+  const { mercado } = await actualizar({ src, catalogo: { titulos: [], indices: [] }, prev, now: new Date("2026-12-09T15:00:00Z"), log: (l) => lines.push(l) });
+  assert.deepEqual(asked, ["byma:negociable-obligations", "data912:arg_corp", "byma:lebacs", "data912:arg_notes", "byma:public-bonds"]);
+  assert.deepEqual(mercado.bonds.items, { YMCXO: [1500, 0.5, "O"], S16F7: [100.7, 0.1, "L"], AL30: [87000, 1.16, "B"] });
+  assert.deepEqual(mercado.bonds.via, { O: "anterior", L: "data912", B: "byma" });
+  assert.equal(mercado.bonds.asOf, "2026-12-09T15:00:00.000Z");
+  assert.ok(lines.some((l) => l.includes("3 símbolos con precio")));
+});
