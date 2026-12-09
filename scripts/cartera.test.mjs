@@ -382,3 +382,32 @@ test("bonos con precio automático: valor por cantidad y precio cada 1 o cada 10
   assert.equal(extraLiveValue({ ...base, sym: "NOEXISTE", qty: 10, per: 100 }, priceOf), null);
   assert.equal(extraLiveValue(base, priceOf), null);
 });
+
+test("investigación: indicadores y señales de compra", async () => {
+  const { research } = await import("../src/calc.ts");
+  // 5 años de cierres semanales: sube de 50 a 180 y hoy está en 150
+  const weekly = Array.from({ length: 261 }, (_, i) => 50 + i * 0.5);
+  const r = research({ price: 150, hi52: 190, lo52: 110, rsi: 28, ma50: 160, ma200: 140, divTtm: 6, weekly, fund: { fpe: 12, tgt: 190, nAn: 12, rec: 1.8 } });
+  near(r.fromHigh, -21.1);
+  assert.equal(r.rangePos, 50);
+  near(r.y1, (150 / weekly[208] - 1) * 100, 0.06);
+  near(r.y5, 200);
+  near(r.fromHigh5, (150 / 180 - 1) * 100, 0.06);
+  near(r.vsMa200, 7.1);
+  near(r.yld, 4);
+  near(r.upside, 26.7);
+  assert.deepEqual(r.good, ["retroceso", "sobrevendida", "potencial", "consenso", "barata", "dividendo", "tendencia"]);
+  assert.deepEqual(r.caution, []);
+  // Cerca del máximo, cara, sobrecomprada y con resultados en días
+  const hot = research({ price: 99, hi52: 100, lo52: 50, rsi: 78, ma50: 90, ma200: 80, fund: { fpe: 60, tgt: 120, nAn: 2 }, earningsIn: 3 });
+  assert.deepEqual(hot.caution, ["sobrecomprada", "enMaximos", "cara", "resultados"]);
+  assert.deepEqual(hot.good, ["tendencia"]);
+  assert.equal(hot.upside, null);                 // con menos de 3 analistas no se muestra el objetivo
+  // En baja: lejos del máximo pero debajo de la media de 200 no cuenta como «retroceso»
+  const weak = research({ price: 60, hi52: 100, lo52: 55, rsi: 45, ma50: 65, ma200: 80 });
+  assert.deepEqual(weak.good, []);
+  assert.deepEqual(weak.caution, ["bajista"]);
+  // Sin datos nuevos (antes de la primera actualización) no hay señales ni se rompe nada
+  const bare = research({ price: 10, hi52: 10, lo52: 10 });
+  assert.deepEqual([bare.rangePos, bare.y1, bare.y5, bare.vsMa200, bare.yld, bare.upside, bare.good], [null, null, null, null, null, null, []]);
+});

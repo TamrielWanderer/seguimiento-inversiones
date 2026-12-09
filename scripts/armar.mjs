@@ -83,6 +83,8 @@ export function buildDataset(catalogo, mercado, noticias, now = new Date()) {
     hist: mercado.hist?.weeks ? { weeks: mercado.hist.weeks, series: Object.fromEntries(Object.entries(mercado.hist.series).filter(([s]) => known.has(s))) } : null,
     div: Object.fromEntries(Object.entries(mercado.div || {}).filter(([s]) => known.has(s))),
     earnings: Object.fromEntries(Object.entries(mercado.earnings || {}).filter(([s]) => known.has(s))),
+    // Datos fundamentales para «Investigación» (P/E, precio objetivo de los analistas…)
+    fund: Object.fromEntries(Object.entries(mercado.fund || {}).filter(([s]) => known.has(s))),
     indices: mercado.indices || [],
     // Bonos, letras y ON de BYMA: { símbolo: [precio cada 100 nominales, variación %, tipo] }
     bonds: mercado.bonds?.items && Object.keys(mercado.bonds.items).length ? { asOf: mercado.bonds.asOf ?? null, items: mercado.bonds.items } : null,
