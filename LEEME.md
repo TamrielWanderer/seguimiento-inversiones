@@ -40,7 +40,7 @@ hay que volver a compilar y subir.
 
 ```
 npm install          # una vez
-npm run actualizar   # baja precios, dividendos, resultados, dólar, noticias y licitaciones (Yahoo, DolarApi, ArgentinaDatos, BYMA y, de respaldo, data912, argentina.gob.ar)
+npm run actualizar   # baja precios, dividendos, resultados, dólar, noticias y licitaciones (Yahoo, DolarApi, ArgentinaDatos, argentina.gob.ar, BYMA y, de respaldo, data912)
 npm run build        # arma dist/index.html y dist/datos.json
 npm run dev          # para probar cambios en http://localhost:5173
 npm run probar       # pruebas de los cálculos
