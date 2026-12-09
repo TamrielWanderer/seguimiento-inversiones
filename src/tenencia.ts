@@ -20,6 +20,9 @@ export type HoldingPosition = {
 
 export type HoldingOther = {
   row: number;
+  /** Símbolo y cantidad como figuran en el archivo: sirven para buscarle precio si es un bono, una letra o una ON. */
+  symbol: string;
+  qty: number;
   name: string;
   kind: string;
   ccy: "ARS" | "USD";
@@ -138,7 +141,7 @@ export function interpretHoldings(rows: unknown[][], bySymbol: Record<string, st
     if (ticker) {
       out.positions.push({ row: excelRow, ticker, symbol, ccy, ced: ccy === "USD", qty, price: cost / qty, costKnown });
     } else {
-      out.others.push({ row: excelRow, name: name ? `${symbol} · ${name}` : symbol, kind: kindOf(category, name), ccy, cost, value, costKnown });
+      out.others.push({ row: excelRow, symbol, qty, name: name ? `${symbol} · ${name}` : symbol, kind: kindOf(category, name), ccy, cost, value, costKnown });
     }
   }
   return out;

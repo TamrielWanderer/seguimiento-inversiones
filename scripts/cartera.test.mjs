@@ -368,3 +368,17 @@ test("resumen anual: tenencia a una fecha, ventas del año y años con movimient
   assert.deepEqual(activeYears(["2024-05-01", "2026-01-10", ""], "2026-12-09"), ["2026", "2025", "2024"]);
   assert.deepEqual(activeYears([], "2026-12-09"), ["2026"]);
 });
+
+test("bonos con precio automático: valor por cantidad y precio cada 1 o cada 100 nominales", async () => {
+  const { guessPer, extraLiveValue } = await import("../src/calc.ts");
+  // El banco muestra una letra a 1,008 por nominal; BYMA la publica a 100,755 cada 100
+  assert.equal(guessPer(5000000, 100.755, 5037750), 100);
+  assert.equal(guessPer(5000000, 1.00755, 5037750), 1);
+  assert.equal(guessPer(1000, 87150, null), 100);
+  const base = { id: "x", name: "Letra", kind: "Bono", ccy: "ARS", cost: 5000000, value: 5000000, date: "2026-12-09" };
+  const priceOf = (s) => (s === "S16F7" ? 100.755 : null);
+  near(extraLiveValue({ ...base, sym: "S16F7", qty: 5000000, per: 100 }, priceOf), 5037750);
+  near(extraLiveValue({ ...base, sym: "S16F7", qty: 1000, per: 1 }, priceOf), 100755);
+  assert.equal(extraLiveValue({ ...base, sym: "NOEXISTE", qty: 10, per: 100 }, priceOf), null);
+  assert.equal(extraLiveValue(base, priceOf), null);
+});

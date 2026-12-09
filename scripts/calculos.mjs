@@ -346,3 +346,18 @@ export function extendedFromQuote(q, lastClose) {
   if (chg == null || Math.abs(chg) > 60) return null; // un salto así fuera de hora es un dato roto
   return { s: c.s, price: round(c.price), chg, at: new Date(c.at).toISOString() };
 }
+
+/**
+ * Un panel de data912 ([{ symbol, c, pct_change, ... }]: bonos, letras u obligaciones negociables
+ * de BYMA) como { SÍMBOLO: [último precio, variación del día en %, tipo] }. Solo símbolos con precio.
+ * En BYMA estos precios son por cada 100 nominales. `kind`: "B" bono, "L" letra, "O" ON.
+ */
+export function bondPanel(rows, kind) {
+  const out = {};
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const sym = typeof r?.symbol === "string" ? r.symbol.trim().toUpperCase() : "";
+    if (!/^[A-Z0-9]{2,12}$/.test(sym) || typeof r.c !== "number" || !Number.isFinite(r.c) || !(r.c > 0)) continue;
+    out[sym] = [round(r.c, 4), typeof r.pct_change === "number" && Number.isFinite(r.pct_change) ? round(r.pct_change, 2) : null, kind];
+  }
+  return out;
+}

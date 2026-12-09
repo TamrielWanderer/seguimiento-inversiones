@@ -14,22 +14,30 @@ light mode.
 
 - **Portfolio.** Record each purchase with its date and it shows cost, current value and result in
   dollars and in pesos, using the MEP rate of the purchase date. Supports sales (oldest purchases
-  sold first), fees, several portfolios, and other assets such as bonds, funds or cash.
+  sold first), fees, several portfolios, and other assets such as bonds, funds or cash. Bonds,
+  bills and corporate bonds with a BYMA symbol are valued automatically.
+- **Real performance.** The annual return (IRR), which takes into account when you made each
+  purchase, and the result in pesos compared with inflation.
 - **Performance chart.** Your portfolio over time, compared with putting the same money on the same
   dates into the S&P 500.
 - **Allocation.** How the portfolio is split by holding, sector and country, with a warning when it
-  is concentrated.
+  is concentrated. You can set a target percentage per holding and see how much to buy or sell to
+  get there, or how to split new money without selling.
 - **Watchlist.** A heat map and price table for the tickers you follow, with today's change and
-  the change over 3 months, 1 year and 5 years.
-- **Dividends.** Estimated dividends collected so far, expected income for the next year, yield on
-  cost, and upcoming ex-dates and payment dates, which can be exported to a calendar (`.ics`).
+  the change over 3 months, 1 year and 5 years. With price alerts shown when you open the page.
+- **Dividends.** Dividends collected so far (estimated, or the net amount you enter), expected
+  income for the next year, yield on cost, and upcoming ex-dates and payment dates, which can be
+  exported to a calendar (`.ics`).
+- **Yearly summary for taxes.** Per year: result of sales, dividends and holdings on 31 December,
+  with an Excel download. It is a starting point for your accountant, not tax advice.
 - **Market and dollar.** MEP, CCL, official and blue dollar rates, main indices, and a CEDEAR table
   with ratios and the implied dollar rate of each one.
 - **Deposit calculator.** Fixed-term deposits (plazo fijo, with optional renewals) and certificates
   of deposit: amount, rate and term in, interest and effective rates out. It then shows what the
   deposit really earns against inflation, the dollar, other banks' rates and US Treasuries.
 - **News.** Recent headlines for the companies on your list.
-- **Import and backup.** Import purchases from Excel or CSV, download a backup file, or move the
+- **Import and backup.** Import purchases from Excel or CSV, or the holdings statement your bank
+  exports (tested with Santander). Export everything to Excel, download a backup file, or move the
   portfolio to another device with an encrypted QR code.
 - **On your phone.** Can be added to the home screen and opens offline with the last prices it
   downloaded.
@@ -37,7 +45,8 @@ light mode.
 ## Data and privacy
 
 - Prices update about every 30 minutes while markets are open, with a delay of roughly 15 minutes.
-  Sources: Yahoo Finance, DolarApi and ArgentinaDatos (which republishes INDEC and BCRA figures).
+  Sources: Yahoo Finance, DolarApi, ArgentinaDatos (which republishes INDEC and BCRA figures) and
+  data912 (BYMA bonds, bills and corporate bonds).
 - Your portfolio is stored only in your browser. There are no accounts, no server and no cookies.
 - Nothing here is investment advice.
 

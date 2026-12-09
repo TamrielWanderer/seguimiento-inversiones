@@ -84,6 +84,8 @@ export function buildDataset(catalogo, mercado, noticias, now = new Date()) {
     div: Object.fromEntries(Object.entries(mercado.div || {}).filter(([s]) => known.has(s))),
     earnings: Object.fromEntries(Object.entries(mercado.earnings || {}).filter(([s]) => known.has(s))),
     indices: mercado.indices || [],
+    // Bonos, letras y ON de BYMA: { símbolo: [precio cada 100 nominales, variación %, tipo] }
+    bonds: mercado.bonds?.items && Object.keys(mercado.bonds.items).length ? { asOf: mercado.bonds.asOf ?? null, items: mercado.bonds.items } : null,
     notes: {
       updatedAt: noticias.updatedAt || null,
       market: noticias.updatedAt && noticias.updatedAt >= oldest ? (noticias.market || "") : "",
