@@ -3020,8 +3020,8 @@ export default function InversionesPage() {
         .catch(() => { /* sin red o bloqueado: quedan los datos de la página */ });
     };
     load();
-    // Los datos cambian cada 30 minutos como mucho: alcanza con mirar cada 15 (y al volver a la pestaña).
-    const id = setInterval(load, 15 * 60 * 1000);
+    // Los datos cambian cada hora como mucho: alcanza con mirar cada 30 minutos (y al volver a la pestaña).
+    const id = setInterval(load, 30 * 60 * 1000);
     const onVisible = () => { if (document.visibilityState === "visible") load(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => { alive = false; clearInterval(id); document.removeEventListener("visibilitychange", onVisible); };
@@ -4632,7 +4632,7 @@ export default function InversionesPage() {
               <li><b>{tr("Buen dividendo.")}</b>{tr(" Los dividendos de los últimos 12 meses son {0} % o más del precio de hoy.", RESEARCH_RULES.yld)}</li>
               <li><b>{tr("Tendencia.")}</b>{tr(" Alcista si el precio está arriba de la media de 200 ruedas y la media de 50 arriba de la de 200; bajista si es al revés.")}</li>
             </ol>
-            <p className="inv-hint">{tr("Los precios se actualizan cada 30 minutos con el mercado abierto. Los datos de valuación y de los analistas, dos veces por día.")}</p>
+            <p className="inv-hint">{tr("Los precios se actualizan cada hora con el mercado abierto. Los datos de valuación y de los analistas, dos veces por día.")}</p>
           </Section>
         </>
         ) : (
@@ -4736,7 +4736,7 @@ export default function InversionesPage() {
             <li><b>{tr("Rendimiento anual (TIR).")}</b>{tr(" El resultado total no dice en cuánto tiempo se logró. La TIR sí: es la tasa anual en dólares que explica lo que tenés hoy según cuándo hiciste cada compra y cada venta. No incluye dividendos.")}</li>
             <li><b>{tr("Contra la inflación.")}</b>{tr(" Ganar en pesos no siempre es ganar: la página ajusta lo que pusiste por la inflación del INDEC desde cada compra y te dice si tu cartera compra más o menos que entonces.")}</li>
             <li><b>{tr("Los dividendos")}</b>{tr(" son estimados, antes de impuestos: lo que pagó cada título después de tu fecha de compra, por tu cantidad (ajustada por el ratio en los CEDEARs).")}</li>
-            <li><b>{tr("Los precios no son en vivo.")}</b>{tr(" Se actualizan cada 30 minutos mientras los mercados están abiertos, con unos 15 minutos de demora.")}</li>
+            <li><b>{tr("Los precios no son en vivo.")}</b>{tr(" Se actualizan cada hora mientras los mercados están abiertos, con unos 15 minutos de demora.")}</li>
             <li><b>{tr("Los números con punto.")}</b>{tr(" En pesos, «12.350» es doce mil trescientos cincuenta. En dólares, «17.945» es diecisiete con 945.")}</li>
           </ol>
         </Section>

@@ -9,7 +9,7 @@ name: Reloj de actualizaciones
 # Horarios, de lunes a viernes (hora de Buenos Aires):
 # - 03:30: actualización completa para la sesión de Sídney.
 # - 08:00 y 09:30: antes de la apertura de Nueva York (pre-mercado).
-# - 10:30 a 18:00, cada 30 minutos: mercados abiertos (Buenos Aires y Nueva York, verano e invierno).
+# - 10:30 a 17:30, cada hora (a las y media): mercados abiertos (Buenos Aires y Nueva York, verano e invierno).
 # - 18:30: actualización completa (dividendos, noticias, inflación), que guarda los datos.
 # - 19:30: después del cierre (after-market). El viernes, ahí se apaga hasta el lunes.
 #
@@ -60,7 +60,8 @@ jobs:
           modo_de() {
             local t=$1
             if   [ "$t" -ge 1290 ] && [ "$t" -lt 1320 ]; then echo completo        # 21:30 UTC
-            elif [ "$t" -ge 810 ]  && [ "$t" -lt 1290 ]; then echo rapido          # 13:30 a 21:29
+            elif [ "$t" -ge 810 ]  && [ "$t" -lt 1290 ]; then                      # 13:30 a 20:30, cada hora
+              if [ $(( t % 60 )) -ge 30 ]; then echo rapido; fi                    # solo a las y media
             elif [ "$t" -ge 660 ]  && [ "$t" -lt 690 ];  then echo rapido          # 11:00 (pre-mercado)
             elif [ "$t" -ge 750 ]  && [ "$t" -lt 780 ];  then echo rapido          # 12:30 (pre-mercado)
             elif [ "$t" -ge 1350 ] && [ "$t" -lt 1380 ]; then echo rapido          # 22:30 (after-market)
@@ -73,7 +74,8 @@ jobs:
             echo "$(date -u +%H:%M) UTC: pido actualización $modo"
             gh workflow run publicar.yml -R "$REPO" --ref main -f modo="$modo" || echo "No se pudo pedir; sigue en el próximo horario."
           }
-          # Dormir hasta 2 minutos después de la próxima media hora en punto.
+          # Dormir hasta 2 minutos después de la próxima media hora en punto. El reloj se despierta cada
+          # media hora, pero con los mercados abiertos solo pide a las y media (una vez por hora).
           dormir() { local s; s=$(date +%s); sleep $(( 1800 - (s - 120) % 1800 )); }
 
           if ! en_dia; then echo "Fin de semana: no hay nada que hacer."; exit 0; fi
