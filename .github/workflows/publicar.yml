@@ -1,8 +1,8 @@
 name: Actualizar y publicar
 
 # Baja los datos, compila la página y la publica en GitHub Pages.
-# - Rápido (solo precios y dólar): de lunes a viernes cada 30 minutos mientras los mercados están
-#   abiertos (10:30 a 18:00 de Buenos Aires), más dos antes de la apertura y uno después del cierre.
+# - Rápido (solo precios y dólar): de lunes a viernes cada hora mientras los mercados están
+#   abiertos (10:30 a 17:30 de Buenos Aires), más dos antes de la apertura y uno después del cierre.
 #   Lo pide el «Reloj de actualizaciones» (reloj.yml). No guarda nada en el repositorio.
 # - Completo (además dividendos, resultados, noticias, licitaciones del Tesoro, inflación e historia del dólar): a las 18:30
 #   y a las 03:30 de Buenos Aires (para la sesión de Sídney); también lo pide el reloj. Guarda los datos.

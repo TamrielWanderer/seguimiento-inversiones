@@ -44,7 +44,7 @@ light mode.
 
 ## Data and privacy
 
-- Prices update about every 30 minutes while markets are open, with a delay of roughly 15 minutes.
+- Prices update about every hour while markets are open, with a delay of roughly 15 minutes.
   Sources: Yahoo Finance, DolarApi, ArgentinaDatos (which republishes INDEC and BCRA figures) and
   BYMA Open Data (bonds, bills and corporate bonds, about 20 minutes delayed; if BYMA does not
   answer, data912 is used as a backup).

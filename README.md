@@ -44,7 +44,7 @@ modo claro.
 
 ## Datos y privacidad
 
-- Los precios se actualizan cada 30 minutos mientras los mercados están abiertos, con unos
+- Los precios se actualizan cada hora mientras los mercados están abiertos, con unos
   15 minutos de demora. Fuentes: Yahoo Finance, DolarApi, ArgentinaDatos (que republica datos del
   INDEC y del BCRA) y BYMA Open Data (bonos, letras y obligaciones negociables, con unos 20 minutos
   de demora; si BYMA no responde, se usa data912 como respaldo).
