@@ -2057,6 +2057,116 @@
       "pais": "Australia"
     },
     {
+      "ticker": "NEU.AX",
+      "nombre": "Neuren Pharmaceuticals (ASX)",
+      "moneda": "AUD",
+      "alias": [
+        "asx",
+        "australia"
+      ],
+      "sector": "Salud",
+      "pais": "Australia"
+    },
+    {
+      "ticker": "BOT.AX",
+      "nombre": "Botanix Pharmaceuticals (ASX)",
+      "moneda": "AUD",
+      "alias": [
+        "asx",
+        "australia"
+      ],
+      "sector": "Salud",
+      "pais": "Australia"
+    },
+    {
+      "ticker": "360.AX",
+      "nombre": "Life360 (ASX)",
+      "moneda": "AUD",
+      "alias": [
+        "asx",
+        "australia"
+      ],
+      "sector": "Tecnología",
+      "pais": "EE.UU."
+    },
+    {
+      "ticker": "CSC.AX",
+      "nombre": "Capstone Copper (ASX)",
+      "moneda": "AUD",
+      "alias": [
+        "asx",
+        "australia"
+      ],
+      "sector": "Materiales",
+      "pais": "Canadá"
+    },
+    {
+      "ticker": "IVV.AX",
+      "nombre": "iShares S&P 500 ETF (ASX)",
+      "moneda": "AUD",
+      "alias": [
+        "asx",
+        "australia"
+      ],
+      "sector": "Índices",
+      "pais": "EE.UU."
+    },
+    {
+      "ticker": "VGS.AX",
+      "nombre": "Vanguard MSCI Index International Shares ETF (ASX)",
+      "moneda": "AUD",
+      "alias": [
+        "asx",
+        "australia"
+      ],
+      "sector": "Índices",
+      "pais": "Global"
+    },
+    {
+      "ticker": "ASIA.AX",
+      "nombre": "Betashares Asia Technology Tigers ETF (ASX)",
+      "moneda": "AUD",
+      "alias": [
+        "asx",
+        "australia"
+      ],
+      "sector": "Tecnología",
+      "pais": "Global"
+    },
+    {
+      "ticker": "HACK.AX",
+      "nombre": "Betashares Global Cybersecurity ETF (ASX)",
+      "moneda": "AUD",
+      "alias": [
+        "asx",
+        "australia"
+      ],
+      "sector": "Tecnología",
+      "pais": "Global"
+    },
+    {
+      "ticker": "ARMR.AX",
+      "nombre": "Betashares Global Defence ETF (ASX)",
+      "moneda": "AUD",
+      "alias": [
+        "asx",
+        "australia"
+      ],
+      "sector": "Industria",
+      "pais": "Global"
+    },
+    {
+      "ticker": "GOLD.AX",
+      "nombre": "Global X Physical Gold (ASX)",
+      "moneda": "AUD",
+      "alias": [
+        "asx",
+        "australia"
+      ],
+      "sector": "Oro y plata",
+      "pais": "Global"
+    },
+    {
       "ticker": "BTC-USD",
       "nombre": "Bitcoin",
       "moneda": "USD",

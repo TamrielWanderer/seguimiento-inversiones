@@ -118,7 +118,7 @@ async function pool(items, size, fn) {
   return out;
 }
 
-const NOT_COMPANY = /-USD$|^(SPY|QQQ|DIA|IWM|VTI|VOO|VT|IAU|GLD|SLV|SCHR|SCHP|TIP|TLT|IEF|SHY|SGOV|BND|AGG|LQD|HYG|VNQ|VWO|ARGT|EWZ|USO|XLU|GDX|SMH|ARKK|IBIT|IEMG|IOZ\.AX|VAS\.AX)$/;
+const NOT_COMPANY = /-USD$|^(SPY|QQQ|DIA|IWM|VTI|VOO|VT|IAU|GLD|SLV|SCHR|SCHP|TIP|TLT|IEF|SHY|SGOV|BND|AGG|LQD|HYG|VNQ|VWO|ARGT|EWZ|USO|XLU|GDX|SMH|ARKK|IBIT|IEMG|IOZ\.AX|VAS\.AX|IVV\.AX|VGS\.AX|ASIA\.AX|HACK\.AX|ARMR\.AX|GOLD\.AX)$/;
 
 export async function actualizar({ src, catalogo, prev, now = new Date(), log = console.log, rapido = false }) {
   const todayBA = isoInTz(now, "America/Buenos_Aires");
